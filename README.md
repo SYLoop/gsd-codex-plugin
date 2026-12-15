@@ -7,7 +7,7 @@ It packages GSD's skills and compiled runtime for Git marketplace installs, adds
 ## Install
 
 ```bash
-codex plugin marketplace add SYProds/gsd-codex-plugin --ref main
+codex plugin marketplace add SYLoop/gsd-codex-plugin --ref main
 codex plugin add gsd-codex-plugin@gsd-codex-community
 ```
 

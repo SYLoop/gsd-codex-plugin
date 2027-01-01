@@ -187,8 +187,8 @@ result: pending
     const workspace = require('../gsd-core/bin/lib/planning-workspace.cjs');
     const original = workspace.withPlanningLock;
     let locked = false;
-    workspace.withPlanningLock = (cwd, mutate) => {
-      assert.equal(cwd, fs.realpathSync(project));
+    workspace.withPlanningLock = (context, mutate) => {
+      assert.equal(context.projectRoot, fs.realpathSync(project));
       locked = true;
       return mutate();
     };

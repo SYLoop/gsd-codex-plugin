@@ -96,3 +96,25 @@ jobs:
           revision="$(jq -r .commit upstream.lock.json | cut -c1-12)"
           git commit -m "chore(upstream): sync GSD ${version} (${revision})"
           git push origin HEAD:main
+
+  report:
+    needs: [generate, publish]
+    if: always()
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep one issue open while the sync fails
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OK: ${{ needs.generate.result == 'success' && needs.publish.result == 'success' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Upstream sync fails"
+          open="$(gh issue list --state open --limit 200 --json number,title --jq ".[] | select(.title == \"$title\") | .number")"
+          if [ "$OK" = true ]; then
+            for n in $open; do gh issue close "$n" --comment "Works again: $RUN"; done
+          elif [ -z "$open" ]; then
+            gh issue create --title "$title" --body "First failed run: $RUN"
+          fi

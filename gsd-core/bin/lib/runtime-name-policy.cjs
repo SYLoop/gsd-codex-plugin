@@ -212,9 +212,9 @@ exports.FALLBACK_HOST_BEHAVIORS = Object.freeze({
         settingsFileByScope: Object.freeze({ local: 'settings.local.json', global: 'settings.json' }),
         permissionsSchema: 'claude',
         sourceMarkerFile: '.gsd-source',
-        hyphenNameAgentBody: true,
         legacyCommandsGsdInstallMigration: true,
         legacyCommandsGsdUninstall: 'global',
+        embedsAgentReferences: true,
     }),
     // antigravity's global config dir is resolved dynamically (env-overridable,
     // multi-segment); this floor keeps that routing intact if the registry fails

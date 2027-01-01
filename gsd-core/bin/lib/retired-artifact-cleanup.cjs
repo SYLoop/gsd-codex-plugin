@@ -22,6 +22,7 @@ const { installFs } = installFsAdapter;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const installerMigrations = require("./installer-migrations.cjs");
 const external_descriptor_trust_cjs_1 = require("./external-descriptor-trust.cjs");
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 // Generated at build time, so no TypeScript source declaration exists.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const capabilityRegistry = require('./capability-registry.cjs');
@@ -65,6 +66,8 @@ function pruneRetiredRuntimeArtifacts(runtime, configDir) {
                 continue;
             }
             try {
+                // Under `gsd_run` a link that leads out of the configuration folder keeps the file.
+                (0, shell_command_projection_cjs_1.platformAssertWritable)(node_path_1.default.join(destDir, entry.name), configDir);
                 installFs().unlinkSync(node_path_1.default.join(destDir, entry.name));
                 result.removed.push(relPath);
             }
@@ -73,6 +76,7 @@ function pruneRetiredRuntimeArtifacts(runtime, configDir) {
             }
         }
         try {
+            (0, shell_command_projection_cjs_1.platformAssertWritable)(destDir, configDir);
             if (installFs().readdirSync(destDir).length === 0)
                 installFs().rmdirSync(destDir);
         }

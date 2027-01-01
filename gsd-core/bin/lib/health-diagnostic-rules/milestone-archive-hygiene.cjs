@@ -20,6 +20,9 @@
 const healthDiagnosticMod = require("../health-diagnostic-types.cjs");
 const { SEVERITY, REMEDY_ACTION, REMEDY_RISK, adviseRemedy } = healthDiagnosticMod;
 const artifacts_cjs_1 = require("../artifacts.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7521: core-utils.cjs is an export= CommonJS module
+const coreUtilsMod = require("../core-utils.cjs");
+const { UNFINISHED_REMOVAL_PREFIX } = coreUtilsMod;
 // ─── W018 — MILESTONES.md missing archived milestone(s) (verify.cts:2301-2335) ──
 //
 // Condition: `snapshot.milestoneArchiveStatus.value.archivedVersions` (list of
@@ -70,6 +73,9 @@ function checkW019(snapshot) {
         if (!filename.endsWith('.md'))
             continue;
         if ((0, artifacts_cjs_1.isCanonicalPlanningFile)(filename))
+            continue;
+        // #7521: an unfinished removal's ROADMAP.md copy may be the only old one; W034 reports it.
+        if (filename.startsWith(UNFINISHED_REMOVAL_PREFIX))
             continue;
         diagnostics.push({
             code: 'W019',

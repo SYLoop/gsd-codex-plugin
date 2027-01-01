@@ -59,8 +59,7 @@ function hasCodeFilesInternal(dir, depth = 0) {
 }
 function hasPackageFileInternal(ctx) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'hasPackageFileInternal');
-    const cwd = ctx.projectRoot;
-    return PACKAGE_FILES.some((file) => pathExistsInternal(cwd, file));
+    return PACKAGE_FILES.some((file) => pathExistsInternal(ctx, file));
 }
 function listPlanningDocCandidates(ctx) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'listPlanningDocCandidates');
@@ -131,6 +130,32 @@ function listCodebaseMapFiles(ctx) {
     if (!node_fs_1.default.existsSync(codebaseDir))
         return [];
     return REQUIRED_CODEBASE_MAP_FILES.filter((file) => node_fs_1.default.existsSync(node_path_1.default.join(codebaseDir, file)));
+}
+/**
+ * The folder that holds the codebase map in force, for the readers of an existing map (#6053): the active
+ * workstream's when it holds a deciding document, else the project's (no workstream, `GSD_PROJECT` kept).
+ * The deciding documents come from the ones the caller `named`: `STRUCTURE.md` alone when it is among them
+ * (the drift baseline, which the gate reads), else any of them, else any of the seven. A document that cannot
+ * be examined counts as held, so an error is never read as "no map". `inProject` is true when the answer is
+ * outside the active scope; `shown` is the project-relative spelling the verbs print.
+ */
+function codebaseMapInForce(ctx, named) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'codebaseMapInForce');
+    const own = node_path_1.default.join(planningDir(ctx), 'codebase');
+    const known = REQUIRED_CODEBASE_MAP_FILES.filter((file) => named.includes(file));
+    const some = known.length > 0 ? known : REQUIRED_CODEBASE_MAP_FILES;
+    const deciding = known.includes('STRUCTURE.md') ? ['STRUCTURE.md'] : some;
+    const holds = deciding.some((file) => {
+        try {
+            node_fs_1.default.lstatSync(node_path_1.default.join(own, file));
+            return true;
+        }
+        catch (err) {
+            return err.code !== 'ENOENT';
+        }
+    });
+    const dir = holds ? own : node_path_1.default.join(planningDir(ctx, null), 'codebase');
+    return { dir, shown: toPosixPath(node_path_1.default.relative(ctx.projectRoot, dir)), inProject: dir !== own };
 }
 function getMapReadiness(hasCompleteMap, hasFastMap) {
     if (hasCompleteMap)
@@ -293,7 +318,7 @@ function buildOnboardProjection(ctx, options) {
         needs_fast_codebase_map: needsFastCodebaseMap,
         has_codebase_map: hasCodebaseMap,
         has_fast_codebase_map: hasFastCodebaseMap,
-        codebase_dir_exists: node_fs_1.default.existsSync(node_path_1.default.join(planningRoot(ctx), 'codebase')),
+        codebase_dir_exists: node_fs_1.default.existsSync(node_path_1.default.join(planningDir(ctx), 'codebase')),
         fast_codebase_map_files_required: FAST_CODEBASE_MAP_FILES,
         codebase_map_files_present: codebaseMapFiles,
         missing_codebase_map_files: missingCodebaseMapFiles,
@@ -310,7 +335,7 @@ function buildOnboardProjection(ctx, options) {
         requirements_path: toPosixPath(node_path_1.default.join(planningDir(ctx), 'REQUIREMENTS.md')),
         roadmap_path: toPosixPath(node_path_1.default.join(planningDir(ctx), 'ROADMAP.md')),
         state_path: toPosixPath(node_path_1.default.join(planningDir(ctx), 'STATE.md')),
-        codebase_dir: toPosixPath(node_path_1.default.join(planningRoot(ctx), 'codebase')),
+        codebase_dir: toPosixPath(node_path_1.default.join(planningDir(ctx), 'codebase')),
         onboarding_dir: toPosixPath(node_path_1.default.join(planningRoot(ctx), 'onboarding')),
     };
 }
@@ -318,6 +343,7 @@ module.exports = {
     REQUIRED_CODEBASE_MAP_FILES,
     FAST_CODEBASE_MAP_FILES,
     buildOnboardProjection,
+    codebaseMapInForce,
     hasCodeFilesInternal,
     hasPackageFileInternal,
     listCodebaseMapFiles,

@@ -53,6 +53,7 @@
 const healthDiagnosticMod = require("../health-diagnostic-types.cjs");
 const { SEVERITY, REMEDY_ACTION, REMEDY_RISK, adviseRemedy } = healthDiagnosticMod;
 const model_catalog_cjs_1 = require("../model-catalog.cjs");
+const secrets_cjs_1 = require("../secrets.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningScopeMod = require("../planning-scope.cjs");
 const { SCOPE } = planningScopeMod;
@@ -74,16 +75,19 @@ function checkW003(snapshot) {
 // ─── E005 — config.json JSON parse error (verify.cts:1825-1834) ────────────
 //
 // `exists: true, value: null` is exactly `buildConfigField`'s "present but
-// unparseable" contract (planning-snapshot.cts:268-281) — the same
-// discriminator that separates this from W003's "absent" case.
+// unusable" contract (planning-snapshot.cts) — the same
+// discriminator that separates this from W003's "absent" case. `unusable`
+// says why when it is not a syntax error: unreadable, not UTF-8, or no JSON
+// object (#7517).
 function checkE005(snapshot) {
     if (!snapshot.config.exists || snapshot.config.value !== null)
         return [];
+    const { unusable } = snapshot.config;
     return [
         {
             code: 'E005',
             severity: SEVERITY.ERROR,
-            message: 'config.json: JSON parse error',
+            message: `config.json: ${unusable ?? 'JSON parse error'}`,
             remedy: { action: REMEDY_ACTION.RESET_CONFIG, risk: REMEDY_RISK.DESTRUCTIVE, args: {} },
         },
     ];
@@ -99,7 +103,7 @@ function checkW004(snapshot) {
             {
                 code: 'W004',
                 severity: SEVERITY.WARNING,
-                message: `config.json: invalid model_profile "${profile}"`,
+                message: `config.json: invalid model_profile "${(0, secrets_cjs_1.maskIfSecret)('model_profile', profile)}"`,
                 remedy: adviseRemedy(`Valid values: ${model_catalog_cjs_1.VALID_PROFILES.join(', ')}`),
             },
         ];
@@ -131,7 +135,7 @@ function checkW016(snapshot) {
             {
                 code: 'W016',
                 severity: SEVERITY.WARNING,
-                message: 'config.json: workflow.ai_integration_phase absent (defaults to enabled — run /gsd-ai-integration-phase before planning AI system phases)',
+                message: 'config.json: workflow.ai_integration_phase absent (defaults to enabled — run {cmd:ai-integration-phase} before planning AI system phases)',
                 remedy: { action: REMEDY_ACTION.ADD_AI_INTEGRATION_PHASE_KEY, risk: REMEDY_RISK.NONE, args: {} },
             },
         ];
@@ -149,7 +153,7 @@ function checkW012(snapshot) {
             {
                 code: 'W012',
                 severity: SEVERITY.WARNING,
-                message: `config.json: invalid branching_strategy "${strategy}"`,
+                message: `config.json: invalid branching_strategy "${(0, secrets_cjs_1.maskIfSecret)('branching_strategy', strategy)}"`,
                 remedy: adviseRemedy(`Valid values: ${VALID_BRANCHING_STRATEGIES.join(', ')}`),
             },
         ];
@@ -167,7 +171,7 @@ function checkW013(snapshot) {
             {
                 code: 'W013',
                 severity: SEVERITY.WARNING,
-                message: `config.json: context_window should be a positive integer, got "${cw}"`,
+                message: `config.json: context_window should be a positive integer, got "${(0, secrets_cjs_1.maskIfSecret)('context_window', cw)}"`,
                 remedy: adviseRemedy('Set to 200000 (default) or 1000000 (for 1M models)'),
             },
         ];
@@ -229,7 +233,7 @@ function checkW022(snapshot) {
                 diagnostics.push({
                     code: 'W022',
                     severity: SEVERITY.WARNING,
-                    message: `config.json: models has an unknown phase type "${phaseType}" which will be ignored`,
+                    message: `config.json: models has an unknown phase type "${String((0, secrets_cjs_1.maskIfSecret)('', phaseType))}" which will be ignored`,
                     remedy: adviseRemedy(`Valid phase types: ${[...model_catalog_cjs_1.VALID_PHASE_TYPES].join(', ')}`),
                 });
             }
@@ -237,7 +241,7 @@ function checkW022(snapshot) {
                 diagnostics.push({
                     code: 'W022',
                     severity: SEVERITY.WARNING,
-                    message: `config.json: models.${phaseType} has an invalid tier value ${JSON.stringify(tierValue)} which will be ignored`,
+                    message: `config.json: models.${phaseType} has an invalid tier value ${JSON.stringify((0, secrets_cjs_1.maskIfSecret)(`models.${phaseType}`, tierValue))} which will be ignored`,
                     remedy: adviseRemedy(`Valid tiers: ${[...model_catalog_cjs_1.VALID_TIERS].join(', ')}`),
                 });
             }
@@ -247,7 +251,7 @@ function checkW022(snapshot) {
         diagnostics.push({
             code: 'W022',
             severity: SEVERITY.WARNING,
-            message: `config.json: models is set to ${JSON.stringify(configModels)}, but must be an object mapping phase types to tiers — this value will be ignored`,
+            message: `config.json: models is set to ${JSON.stringify((0, secrets_cjs_1.maskIfSecret)('models', configModels))}, but must be an object mapping phase types to tiers — this value will be ignored`,
             remedy: adviseRemedy('Set models to an object like {"planning": "sonnet"}, or remove the key to use profile defaults'),
         });
     }
@@ -286,7 +290,7 @@ function checkW029(snapshot) {
 // ─── Exports ────────────────────────────────────────────────────────────────
 const RULES = [
     { code: 'W003', severity: SEVERITY.WARNING, description: 'config.json not found', repairable: true, check: checkW003 },
-    { code: 'E005', severity: SEVERITY.ERROR, description: 'config.json parse error', repairable: false, check: checkE005 },
+    { code: 'E005', severity: SEVERITY.ERROR, description: 'config.json parse error, or not a JSON object', repairable: false, check: checkE005 },
     { code: 'W004', severity: SEVERITY.WARNING, description: 'config.json invalid field value', repairable: false, check: checkW004 },
     {
         code: 'W008',

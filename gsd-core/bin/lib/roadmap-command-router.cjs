@@ -14,6 +14,7 @@ const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const command_aliases_cjs_1 = require("./command-aliases.cjs");
 const frontmatter_fence_cjs_1 = require("./frontmatter-fence.cjs");
+const cli_surface_cjs_1 = require("./cli-surface.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cjsCommandRouterAdapter = require("./cjs-command-router-adapter.cjs");
 const { routeCjsCommandFamily } = cjsCommandRouterAdapter;
@@ -109,22 +110,31 @@ function checkW021(content) {
     return warnings;
 }
 // ─── Router ───────────────────────────────────────────────────────────────────
-function routeRoadmapCommand({ roadmap, args, cwd, ctx, raw, error }) {
+function routeRoadmapCommand({ roadmap, args, ctx, raw, error }) {
+    const read = (verb) => (0, cli_surface_cjs_1.readVerbArgs)(args, verb, error);
     routeCjsCommandFamily({
         args,
+        cwd: ctx.projectRoot,
         subcommands: command_aliases_cjs_1.ROADMAP_SUBCOMMANDS,
         unsupported: {},
         error,
         unknownMessage: (_subcommand, available) => `Unknown roadmap subcommand. Available: ${available.join(', ')}`,
         handlers: {
-            'get-phase': () => roadmap.cmdRoadmapGetPhase(ctx, args[2], raw),
-            analyze: () => roadmap.cmdRoadmapAnalyze(ctx, raw),
+            'get-phase': () => roadmap.cmdRoadmapGetPhase(ctx, read('roadmap.get-phase').words[0], raw),
+            analyze: () => {
+                read('roadmap.analyze');
+                roadmap.cmdRoadmapAnalyze(ctx, raw);
+            },
             // #3262: read-only milestone-window identity probe — the capture/compare
             // signal for the edit-phase workflow's write-time milestone-scope guard.
-            'milestone-scope': () => roadmap.cmdRoadmapMilestoneScope(ctx, raw),
-            'update-plan-progress': () => roadmap.cmdRoadmapUpdatePlanProgress(ctx, args[2], raw),
-            'annotate-dependencies': () => roadmap.cmdRoadmapAnnotateDependencies(ctx, args[2], raw),
+            'milestone-scope': () => {
+                read('roadmap.milestone-scope');
+                roadmap.cmdRoadmapMilestoneScope(ctx, raw);
+            },
+            'update-plan-progress': () => roadmap.cmdRoadmapUpdatePlanProgress(ctx, read('roadmap.update-plan-progress').words[0], raw),
+            'annotate-dependencies': () => roadmap.cmdRoadmapAnnotateDependencies(ctx, read('roadmap.annotate-dependencies').words[0], raw),
             'validate': () => {
+                read('roadmap.validate');
                 const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
                 const warnings = [];
                 // #2978: structural validation. A verb named "validate" that cannot
@@ -206,7 +216,7 @@ function routeRoadmapCommand({ roadmap, args, cwd, ctx, raw, error }) {
                 try {
                     // #3641: thread the resolved convention so the scope axis's
                     // hasPhaseEntries comparison recognizes bracket phase entries.
-                    const scoped = extractCurrentMilestoneScoped(contentAfterBom, cwd, undefined, convention);
+                    const scoped = extractCurrentMilestoneScoped(contentAfterBom, ctx, undefined, convention);
                     if (scoped.scope === SCOPE.TRUNCATED) {
                         warnings.push({
                             code: 'V005',
@@ -240,19 +250,11 @@ function routeRoadmapCommand({ roadmap, args, cwd, ctx, raw, error }) {
                 }
             },
             'upgrade': () => {
-                const dryRun = !args.includes('--apply');
-                // Parse `--convention <value>` and `--convention=<value>`. When the flag is
-                // absent entirely, default to the legacy supported convention; when present
-                // with a missing/unsupported value, fall through to the rejection below
-                // (fail-closed — never silently run a migration the user did not request).
-                let convention = 'milestone-prefixed';
-                const conventionFlagIdx = args.findIndex((a) => a === '--convention' || a.startsWith('--convention='));
-                if (conventionFlagIdx !== -1) {
-                    const token = args[conventionFlagIdx];
-                    convention = token.includes('=')
-                        ? token.slice(token.indexOf('=') + 1)
-                        : (args[conventionFlagIdx + 1] ?? '');
-                }
+                const { flags } = read('roadmap.upgrade');
+                const dryRun = flags['apply'] !== true;
+                // Absent means the legacy supported convention; a missing value is refused by the spec and an
+                // unsupported one here (fail-closed — never silently run a migration the user did not request).
+                const convention = flags['convention'] ?? 'milestone-prefixed';
                 if (convention !== 'milestone-prefixed' && convention !== 'bracket') {
                     // No-throw hub contract (ADR-0012): a hub-dispatched handler must not call
                     // process.exit. Throw instead — the hub converts this to HandlerFailure and

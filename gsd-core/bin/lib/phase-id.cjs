@@ -18,6 +18,8 @@
  *   4. Unrecorded numeric and bracket queries keep their legacy matching paths.
  *
  * Dependencies:
+ *   - ./io.cjs (#7976: isShellUnsafeText, shellUnsafeMessage and formatDiagnosticToken, its functions of
+ *     pure text only; this module calls nothing there that writes output or ends the process)
  *   - ./markdown-sectionizer.cjs (tokenizeHeadings over supplied roadmap text)
  *   - ./pattern.cjs (escapeRegex — #3212 Phase 1 seam; this module is no
  *     longer the owner of pattern-escaping, only a consumer)
@@ -36,6 +38,9 @@
 const phase_entry_grammar_cjs_1 = require("./phase-entry-grammar.cjs");
 const pattern_cjs_1 = require("./pattern.cjs");
 const markdown_sectionizer_cjs_1 = require("./markdown-sectionizer.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- io.cjs is an export= CommonJS module (#7976)
+const ioMod = require("./io.cjs");
+const { isShellUnsafeText, shellUnsafeMessage, formatDiagnosticToken } = ioMod;
 // ─── Phase-id helpers ─────────────────────────────────────────────────────────
 // project_code values start with an uppercase letter (e.g. PROJ, APP_CODE);
 // leading underscores are not valid project codes per .planning/config.json.
@@ -1571,17 +1576,58 @@ class PhaseDirectoryNameError extends Error {
         this.kind = kind;
     }
 }
-function phaseDirectoryName(id, slug, projectCode) {
-    if (!id || [id, slug, projectCode ?? ''].some(part => UNSAFE_PHASE_DIRECTORY_PART_RE.test(part))) {
+/** The shape of a directory name. Readers use it: a name that exists is read as it is. */
+function phaseDirectoryShape(id, slug, projectCode) {
+    if (UNSAFE_PHASE_DIRECTORY_PART_RE.test(projectCode ?? '')) {
+        throw new PhaseDirectoryNameError('Invalid phase id or directory component: the setting project_code holds a path, ".." or NUL. Change it.');
+    }
+    if (!id || [id, slug].some(part => UNSAFE_PHASE_DIRECTORY_PART_RE.test(part))) {
         throw new PhaseDirectoryNameError('Invalid phase id or directory component: paths, .. and NUL are not allowed');
     }
     return `${projectCode ? `${projectCode}-` : ''}${id}-${slug}`;
+}
+/**
+ * A folder name that a command of a workflow cannot carry. It holds text that `isShellUnsafeText` refuses
+ * (#7976, io.cts owns that set) or a control character.
+ */
+const isUnsafeFolderName = (name) => isShellUnsafeText(name) || /[\x00-\x1f\x7f]/.test(name);
+const UNSAFE_NAME_CHARACTERS = 'a quote, a backtick, "$", a backslash or a control character';
+/**
+ * #7976: why `project_code` is refused, or null. The value starts a folder name, so the rule of
+ * `isUnsafeFolderName` applies to it. Each command that refuses the setting gives this text.
+ */
+function projectCodeRefusal(value, remedy) {
+    if (isShellUnsafeText(value))
+        return shellUnsafeMessage('The setting project_code', value, remedy);
+    if (!isUnsafeFolderName(value))
+        return null;
+    return `The setting project_code ${formatDiagnosticToken(value)} is not permitted. It must not contain a control character. ${remedy}`;
+}
+/** #7976: refuse text that a workflow cannot put into shell text, in a name that is about to be written. */
+function assertWritableNamePart(what, value, remedy) {
+    if (isShellUnsafeText(value))
+        throw new PhaseDirectoryNameError(shellUnsafeMessage(what, value, remedy));
+}
+/** The name of a directory that is about to be made. */
+function phaseDirectoryName(id, slug, projectCode) {
+    const name = phaseDirectoryShape(id, slug, projectCode);
+    const refusal = projectCodeRefusal(projectCode ?? '', 'Change the setting project_code in .planning/config.json.');
+    if (refusal !== null)
+        throw new PhaseDirectoryNameError(refusal);
+    assertWritableNamePart('Phase id', id, 'Choose a phase id without these characters.');
+    assertWritableNamePart('Phase slug', slug, 'Choose a title without these characters.');
+    // The other control characters.
+    if (isUnsafeFolderName(id) || isUnsafeFolderName(slug)) {
+        throw new PhaseDirectoryNameError(`The phase id holds ${UNSAFE_NAME_CHARACTERS}. Choose another id.`);
+    }
+    return name;
 }
 /** Grammar required only when writing an arbitrary custom identity. */
 function validateCustomPhaseId(id) {
     if (!id || id !== id.trim() || /[\s:]/.test(id) || id.startsWith('[')) {
         throw new PhaseDirectoryNameError('Invalid custom phase id: empty IDs, whitespace, colons and a leading [ are not allowed');
     }
+    assertWritableNamePart('Custom phase id', id, 'Choose an id without these characters.');
 }
 /** Keep numeric, letter-suffixed and bracket queries on their legacy path. */
 const LEGACY_PHASE_ID_RE = new RegExp(`^${PHASE_NUMBER_TOKEN_SOURCE}(?:-\\d+)*$`, 'i');
@@ -1594,6 +1640,14 @@ function recordedPhaseKey(id) {
     // Whole-token normalization can discard a letter-suffixed continuation
     // (2A-2). Normalize its segments independently so it never aliases 2A.
     return (LEGACY_PHASE_ID_RE.test(id) ? id.split('-').map(normalizePhaseName).join('-') : id).toLowerCase();
+}
+/** Whether two typed references name one phase (#7877). A custom id stays whole; extra leading zeros do not count. */
+function samePhaseReference(a, b, projectCode) {
+    const key = (ref) => {
+        const body = stripConfiguredProjectCodePrefix(ref, projectCode);
+        return recordedPhaseKey(isCustomPhaseId(body) ? body : body.split('-').map(part => part.replace(/^0+(?=\d)/, '')).join('-'));
+    };
+    return key(a) === key(b);
 }
 const CUSTOM_PHASE_ID_FILE = '.phase-id';
 /** Naming policy is supplied by the config owner; grammar remains pure. */
@@ -1638,11 +1692,15 @@ function customIdentityIndex(options) {
             hasCustom: recorded.size > 0 || [...ids].some(isCustomPhaseId),
             prefixes: [...ids].filter(token => token && !UNSAFE_PHASE_DIRECTORY_PART_RE.test(token))
                 .sort((a, b) => b.length - a.length)
-                .map(token => ({ id: token, prefix: phaseDirectoryName(token, '') })),
+                .map(token => ({ id: token, prefix: phaseDirectoryShape(token, '') })),
         };
         customIdentityIndexes.set(options, index);
     }
     return index;
+}
+/** Whether a phase key names a declared (roadmap-listed or recorded) custom-naming id, legacy-shaped ones included. */
+function isDeclaredPhaseKey(key, context) {
+    return context?.phaseNaming === 'custom' && customIdentityIndex(context).orderByFold.has(recordedPhaseKey(key));
 }
 /** Preflight every custom writer, including all IDs in a batch, before writes. */
 function validateCustomPhaseIds(ids, context) {
@@ -1716,7 +1774,7 @@ function customPhaseQuery(id, options) {
     // Listed identities outrank the query; a directory's slug never invents an ID.
     return {
         id, listed: listed, recordedId: recorded, projectCode: options.projectCode, directoryIds: options.directoryIds,
-        prefixes: listed ? index.prefixes : [...index.prefixes, { id, prefix: phaseDirectoryName(id, '') }],
+        prefixes: listed ? index.prefixes : [...index.prefixes, { id, prefix: phaseDirectoryShape(id, '') }],
     };
 }
 /** Candidate project prefixes for the custom directory shape. */
@@ -1738,12 +1796,12 @@ function customDirectoryOwner(dir, query) {
     if (recordedId !== undefined) {
         if (UNSAFE_PHASE_DIRECTORY_PART_RE.test(recordedId))
             return null;
-        const prefixes = [phaseDirectoryName(recordedId, '')];
+        const prefixes = [phaseDirectoryShape(recordedId, '')];
         // Scaffold retains legacy numeric directory padding while recording the
         // requested ID. Resolve its directory shape independently of the query
         // normalization above; a digit-leading custom ID still owns its full token.
         if (LEGACY_PHASE_ID_RE.test(recordedId))
-            prefixes.push(phaseDirectoryName(normalizePhaseName(recordedId), ''));
+            prefixes.push(phaseDirectoryShape(normalizePhaseName(recordedId), ''));
         for (const prefix of prefixes) {
             const body = customDirectoryBodies(dir, query.projectCode).find(body => body.startsWith(prefix));
             if (body)
@@ -1831,22 +1889,11 @@ function customPhaseDirectoryParts(dir, query) {
  * lone-directory resolution and the two-directory refusal.
  *
  * WHAT IS SHARED IS SELECTION, NOT AMBIGUITY POLICY. This function is the one
- * owner of "which directories does this query name". What a caller does with
- * two of them stays the caller's own decision, and the callers split in two
- * tiers on purpose:
- *
- *   REFUSE on `matches.length > 1` — `searchPhaseInDir`, `cmdFindPhase`,
- *   `cmdPhasePlanIndex`, `cmdPhaseRemove`. These either act destructively or
- *   answer "which phase is this", so guessing is worse than reporting the
- *   candidates (#2237).
- *
- *   TAKE `matches[0]` — `cmdPhasesList`, `cmdInitManager`, `cmdRoadmapAnalyze`,
- *   the schema-drift gate (`resolvePhaseDirByToken`), `detectVerifyFailed`. Each read a directory to
- *   DECORATE a row they are already emitting. In bracket mode those current-
- *   checkout callers pass the active project+milestone context: an exact
- *   qualified match wins, and bracket directories from other milestones are
- *   excluded before any first-match policy can run. Legacy selection order is
- *   unchanged.
+ * owner of "which directories does this query name"; a single-phase lookup asks
+ * through `phase-locator.cts`, while drift-lint-exempt pairings and sweeps call
+ * it directly. What a caller does with two matches is its own decision: a
+ * destructive or "which phase is this" caller refuses them (#2237), a caller
+ * that only decorates a row takes the first.
  *
  * Without an active bracket context the historical first-match/ambiguity policy
  * remains the caller's responsibility. With a context, only migration-window
@@ -2021,8 +2068,10 @@ function phaseKeyFromDir(dirName, convention, context) {
 function phaseKeyFromProse(value, context, convention) {
     if (value == null)
         return null;
-    const clean = String(value).replace(/[*_`~]/g, '');
-    const { phase } = parsePhaseFromProse(clean, convention, context);
+    const raw = String(value);
+    // #7205: a custom id can hold `_`, so it is read before the emphasis strip.
+    const phase = (context?.phaseNaming === 'custom' ? parsePhaseFromProse(raw, convention, context).phase : null)
+        ?? parsePhaseFromProse(raw.replace(/[*_`~]/g, ''), convention, context).phase;
     return phase === null ? null : phaseKeyFromToken(phase, context);
 }
 /**
@@ -2063,6 +2112,22 @@ function isPlannedPhaseStatusPhrase(value) {
 // one) keeps the dotted-only capture, where `3-01` reads as phase `3` exactly as before.
 const PHASE_PROSE_RE = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+[A-Z]?(?:\.\d+)*)\b/i;
 const PHASE_PROSE_MILESTONE_PREFIXED_RE = new RegExp(`^\\s*(?:Phase\\s+)?(?:[A-Z][A-Z0-9_]*-)?(${PHASE_NUMBER_TOKEN_SOURCE_MILESTONE_PREFIXED})\\b`, 'i');
+const STATUSY_TAIL_RE = /^(?:completed?|executing|not started|planning|planned|ready(?:\s+to\s+\S.{0,50})?|done|in progress|blocked|paused|verifying)$/i;
+/**
+ * #6506: the name in a parenthetical attached directly to the phase id (`01.1 (Hotfix pass) — not planned yet`), or
+ * null. A status word, a version (`v1.0`), a count (`2 of 3 plans`) or a planned-phase phrase there is an aside, not a
+ * name. `parsePhaseFromProse` is shared by every prose reader and keeps its #2821 dash-name precedence; only the
+ * STATE.md `Phase` field reader (`parseProsePhaseField`) asks this, so a status note after the dash never becomes
+ * `current_phase_name`.
+ */
+function parenNameAfterPhaseId(value) {
+    if (!value)
+        return null;
+    const name = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?\d+[A-Z]?(?:\.\d+)*[ \t]*\(([^)]{1,200})\)/i.exec(String(value))?.[1]?.trim();
+    if (name === undefined || !/^[A-Za-z]/.test(name) || /^v\d/i.test(name))
+        return null;
+    return STATUSY_TAIL_RE.test(name) || isPlannedPhaseStatusPhrase(name) ? null : name;
+}
 function parsePhaseFromProse(value, convention, context) {
     if (!value)
         return { phase: null, name: null };
@@ -2105,7 +2170,6 @@ function parsePhaseFromProse(value, convention, context) {
     // planned-phase writer's own `READY TO EXECUTE`, #5369: with no parenthetical
     // name to prefer it was otherwise harvested as the phase name).
     const STATUS_WORD_RE = /^(?:complete|executing|not started)$/i;
-    const STATUSY_TAIL_RE = /^(?:completed?|executing|not started|planning|planned|ready(?:\s+to\s+\S.{0,50})?|done|in progress|blocked|paused|verifying)$/i;
     const dashRaw = dashName?.[1]?.trim() ?? null;
     const dashIsName = dashRaw !== null && dashRaw.length > 0
         && !STATUSY_TAIL_RE.test(dashRaw)
@@ -2290,10 +2354,15 @@ const phaseIdExports = {
     phaseDirectoryContext,
     phaseScanTokenSource,
     phaseDirectoryName,
+    phaseDirectoryShape,
+    isUnsafeFolderName,
+    projectCodeRefusal,
+    samePhaseReference,
     validateCustomPhaseId,
     validateCustomPhaseIds,
     PhaseDirectoryNameError,
     customPhaseQuery,
+    isDeclaredPhaseKey,
     customPhaseDirectoryParts,
     customDirectoryOwner,
     customDirectoryCandidates,
@@ -2305,6 +2374,7 @@ const phaseIdExports = {
     phaseKeyFromProse,
     parentPhaseKey,
     parsePhaseFromProse,
+    parenNameAfterPhaseId,
     isPlannedPhaseStatusPhrase,
     stripConfiguredProjectCodePrefix,
     isForeignPrefixedPhaseQuery,

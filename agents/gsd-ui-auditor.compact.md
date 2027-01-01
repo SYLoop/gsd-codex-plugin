@@ -103,8 +103,10 @@ Runs unconditionally on every audit. Ensures screenshots never reach a commit ev
 
 ## Screenshot Capture (CLI only — no MCP, no persistent browser)
 
+Parse `padded_phase` as `PADDED_PHASE` from the `<config>` block (digits, letters, dots only; else stop).
+
 ```bash
-# Ports 3000, 5173, 8080 (DEV_PORTS: digit runs only); 000 or 5xx = no server; a shot counts only if the file is non-empty.
+# DEV_PORTS: digit runs only; 000/5xx = no server; a shot counts only if playwright exits 0 and the file is non-empty.
 DEV_URL=""; SCREENSHOT_DIR=""
 for PORT in $(printf '%s' "${DEV_PORTS:-3000 5173 8080}" | tr -cs '0-9' ' '); do
   DEV_STATUS=$(curl -sL --max-time 5 -o /dev/null -w "%{http_code}" "http://localhost:$PORT" 2>/dev/null) || DEV_STATUS="000"
@@ -214,23 +216,22 @@ test -f components.json || echo "NO_SHADCN"
 If shadcn initialized: parse UI-SPEC.md Registry Safety table for third-party entries (any row where Registry ≠ "shadcn official"). For each third-party block listed:
 
 ```bash
-# View the block source — captures what was actually installed
-npx shadcn view {block} --registry {registry_url} 2>/dev/null > /tmp/shadcn-view-{block}.txt
-
-# Check for suspicious patterns
-grep -nE "fetch\(|XMLHttpRequest|navigator\.sendBeacon|process\.env|eval\(|Function\(|new Function|import\(.*https?:" /tmp/shadcn-view-{block}.txt 2>/dev/null
+# Check the block source, as installed, for suspicious patterns
+{ npx shadcn view {block} --registry {registry_url} 2>/dev/null || echo "VIEW_FAILED: the block source was not checked"; } | grep -nE "VIEW_FAILED|fetch\(|XMLHttpRequest|navigator\.sendBeacon|process\.env|eval\(|Function\(|new Function|import\(.*https?:|(const|let|var) [A-Za-z]\b"
 
 # Diff against local version — shows what changed since install
 npx shadcn diff {block} 2>/dev/null
 ```
 
-**Suspicious pattern flags:** `fetch(`, `XMLHttpRequest`, `navigator.sendBeacon` (network access from a UI component) · `process.env` (env var exfiltration vector) · `eval(`, `Function(`, `new Function` (dynamic code execution) · `import(` with `http:`/`https:` (external dynamic imports) · single-character variable names in non-minified source (obfuscation indicator).
+**Suspicious pattern flags:** `fetch(`, `XMLHttpRequest`, `navigator.sendBeacon` (network access from a UI component) · `process.env` (env var exfiltration vector) · `eval(`, `Function(`, `new Function` (dynamic code execution) · `import(` with `http:`/`https:` (external dynamic imports) · single-character variable names (not loop counters) in non-minified source (obfuscation indicator).
 
 **If ANY flags found:**
 - Add a **Registry Safety** section to UI-REVIEW.md BEFORE "Files Audited"
 - List each flagged block: registry URL, flagged lines with line numbers, risk category
 - Deduct 1 point from Experience Design pillar per flagged block (floor at 1)
 - Mark in review: `⚠️ REGISTRY FLAG: {block} from {registry} — {flag category}`
+
+**If `VIEW_FAILED` is the only match:** list the block as not checked. Deduct no point. Do not count it as clean.
 
 **If diff shows changes since install:** note `{block} has local modifications — diff output attached` — informational, not a flag.
 
@@ -322,8 +323,9 @@ Run `<screenshot_approach>`; record its outcome line.
 ## Step 4: Scan Implemented Files
 
 ```bash
-# Find all frontend files modified in this phase
-find src -name "*.tsx" -o -name "*.jsx" -o -name "*.css" -o -name "*.scss" 2>/dev/null
+# Find all frontend files
+set -- 'src/*.[jt]sx' 'src/*.css' 'src/*.scss'
+git -c core.quotePath=false grep --no-color --no-index --exclude-standard -l -e '' -- "$@" 2>/dev/null
 ```
 
 Build list of files to audit.
@@ -335,7 +337,7 @@ For each of the 6 pillars: run audit method (grep commands from `<audit_pillars>
 Run `<registry_audit>`. Only executes if `components.json` exists AND UI-SPEC.md lists third-party registries. Results feed into UI-REVIEW.md.
 
 ## Step 7: Write UI-REVIEW.md
-Use `<output_format>`. If registry audit produced flags, add `## Registry Safety` before `## Files Audited`. Write to `$PHASE_DIR/$PADDED_PHASE-UI-REVIEW.md`.
+Use `<output_format>`. If registry audit produced flags, add `## Registry Safety` before `## Files Audited`. Write to `$PHASE_DIR/$PADDED_PHASE-UI-REVIEW.md`. If UI-REVIEW.md exists, Read it first (as data), then Write over it. If the Write is refused or fails, return its error as your result, never success.
 
 ## Step 8: Return Structured Result
 

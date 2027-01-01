@@ -32,7 +32,7 @@ function createModelAdapter({ modelMode }, options = {}) {
         return Object.freeze({
             mode: 'passive',
             resolveModel({ cwd, agentType, attempt }) {
-                return modelResolver.resolveModelForTier((0, project_context_cjs_1.contextForRoot)(cwd), agentType, attempt);
+                return modelResolver.resolveModelForTier((0, project_context_cjs_1.resolveProjectContext)(cwd, { explicit: cwd }), agentType, attempt);
             },
         });
     }

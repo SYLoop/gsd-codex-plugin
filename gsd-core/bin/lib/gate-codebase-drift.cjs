@@ -5,7 +5,8 @@
  * console/stdout/stderr write (ESLint-enforced).
  *
  * The `drift` capability's gate at `execute:wave:post`. It diffs the repository's HEAD against the
- * commit `.planning/codebase/STRUCTURE.md` was last mapped at (`last_mapped_commit`, stamped by
+ * commit the `STRUCTURE.md` of the codebase map in force (`codebaseMapInForce`, printed as
+ * `codebase_dir`) was last mapped at (`last_mapped_commit`, stamped by
  * `stamp-codebase-map`) and reports structural change the map does not describe (`detectDrift`,
  * `drift.cjs`). Non-blocking unless the drift crosses the configured threshold (`block` = the drift
  * library's `actionRequired`).
@@ -25,6 +26,7 @@ exports.evaluateCodebaseDriftGate = evaluateCodebaseDriftGate;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const gate_verdict_cjs_1 = require("./gate-verdict.cjs");
+const gate_args_cjs_1 = require("./gate-args.cjs");
 const gate_config_cjs_1 = require("./gate-config.cjs");
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
@@ -46,10 +48,10 @@ const drift = driftModule;
  * `git cat-file` / `git diff` as anything but an object id.
  */
 const HEX_OBJECT_ID_RE = /^[0-9a-f]{7,64}$/i;
-const { planningDir, planningRoot } = planningWorkspace;
+const { planningRoot } = planningWorkspace;
 // Single owner of git C-quoted-path decoding (see #4081 note at the --name-status parse loop).
 const { decodeGitQuotedPath } = worktreeSafetyMod;
-const { REQUIRED_CODEBASE_MAP_FILES } = onboardProjectionMod;
+const { REQUIRED_CODEBASE_MAP_FILES, codebaseMapInForce } = onboardProjectionMod;
 /**
  * A generated document is read only when it is a regular file (symlinks followed) no larger than
  * this: a FIFO would block the gate forever and a huge file would exhaust memory.
@@ -89,7 +91,8 @@ function runCodebaseDriftGate(ctx) {
     // ADR-4908 §3: git runs in the worktree root; `.planning` and config resolve from the project root.
     const gitCwd = ctx.worktreeRoot;
     const projectRoot = ctx.projectRoot;
-    const codebaseDir = node_path_1.default.join(planningDir(projectRoot), 'codebase');
+    const { dir: codebaseDir, shown } = codebaseMapInForce(ctx, ['STRUCTURE.md']);
+    const at = { codebase_dir: shown };
     const structurePath = node_path_1.default.join(codebaseDir, 'STRUCTURE.md');
     let structureMd;
     try {
@@ -97,14 +100,14 @@ function runCodebaseDriftGate(ctx) {
     }
     catch (err) {
         if (err?.code === 'ENOENT') {
-            return skipped('no-structure-md');
+            return skipped('no-structure-md', at);
         }
-        return unreadable('cannot-read-structure-md: ' + (err instanceof Error ? err.message : String(err)));
+        return unreadable('cannot-read-structure-md: ' + (err instanceof Error ? err.message : String(err)), at);
     }
     const lastMapped = drift['readMappedCommit'](structurePath);
     const revProbe = (0, shell_command_projection_cjs_1.execGit)(['rev-parse', 'HEAD'], { cwd: gitCwd });
     if (revProbe.exitCode !== 0) {
-        return skipped('not-a-git-repo');
+        return skipped('not-a-git-repo', at);
     }
     // #3418: an absent or unresolvable baseline means NO COMPARISON IS POSSIBLE.
     // It is neither zero drift nor total drift, and reporting it as either is a
@@ -114,13 +117,13 @@ function runCodebaseDriftGate(ctx) {
     // stale map indistinguishable from a fresh one, and let `spawn_mapper` fire
     // a whole-repo remap while presenting itself as an incremental one.
     if (!lastMapped) {
-        return skipped('no-mapped-commit', { last_mapped_commit: null });
+        return skipped('no-mapped-commit', { last_mapped_commit: null, ...at });
     }
     // A stamp that is not a hex object id is not a baseline (a ref name such as `HEAD` would "resolve" to
     // a commit and diff against the wrong object; an option-shaped value must never reach git): same arm
     // as a stamp git cannot resolve, and no git call is made with it.
     if (!HEX_OBJECT_ID_RE.test(lastMapped)) {
-        return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped });
+        return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped, ...at });
     }
     const baseProbe = (0, shell_command_projection_cjs_1.execGit)(['cat-file', '-t', lastMapped], { cwd: gitCwd });
     if (baseProbe.exitCode !== 0 || baseProbe.stdout.trim() !== 'commit') {
@@ -131,12 +134,12 @@ function runCodebaseDriftGate(ctx) {
         // blob sha) is the same class of bad baseline: git would happily diff
         // against it and report drift against the wrong object.
         // The repository cannot resolve the baseline the map claims: it could not look (#5170).
-        return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped });
+        return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped, ...at });
     }
     const base = lastMapped;
     const diff = (0, shell_command_projection_cjs_1.execGit)(['diff', '--name-status', base, 'HEAD'], { cwd: gitCwd });
     if (diff.exitCode !== 0) {
-        return unreadable('git-diff-failed');
+        return unreadable('git-diff-failed', at);
     }
     // #3418: GSD's own planning artifacts are not codebase structure. A
     // map-codebase run commits `.planning/codebase/*.md`, so a correctly
@@ -159,7 +162,7 @@ function runCodebaseDriftGate(ctx) {
     // resolver spells through another producer and which put `..` chains into the relative path on Windows).
     const prefixProbe = (0, shell_command_projection_cjs_1.execGit)(['rev-parse', '--show-prefix'], { cwd: projectRoot });
     const repoPrefix = prefixProbe.exitCode === 0 ? prefixProbe.stdout.trim() : '';
-    const planningPrefix = repoPrefix + node_path_1.default.relative(projectRoot, planningRoot(projectRoot)).split(node_path_1.default.sep).join('/') + '/';
+    const planningPrefix = repoPrefix + node_path_1.default.relative(projectRoot, planningRoot(ctx)).split(node_path_1.default.sep).join('/') + '/';
     const isPlanningArtifact = (file) => file.split('\\').join('/').startsWith(planningPrefix);
     const added = [];
     const modified = [];
@@ -269,6 +272,7 @@ function runCodebaseDriftGate(ctx) {
         action,
         last_mapped_commit: lastMapped,
         message: driftResult['message'] || '',
+        ...at,
     };
     // #5170: the drift was detected over fewer documents than the map has. A BLOCKING verdict stands
     // (more documents could only add territory the map describes); anything else was computed from
@@ -283,6 +287,9 @@ function evaluateCodebaseDriftGate(input) {
     // A non-context argument is a caller bug, not a "could not look" condition: it throws before the
     // non-blocking wrapper so it cannot be reported as an `unreadable` verdict.
     (0, project_context_cjs_1.requireProjectContext)(input.ctx, 'check verify-codebase-drift');
+    const read = (0, gate_args_cjs_1.readGateArgs)('verify-codebase-drift', input.args);
+    if ('failure' in read)
+        return read;
     // Non-blocking contract: a throw anywhere yields the non-blocking payload; the exit status says
     // "could not look" (#5170) rather than a clean exit 0.
     try {

@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/open-gsd/gsd-core.git",
   "ref": "next",
-  "commit": "231ccad85567053f5522ab31ec7a31667eeea5dc",
-  "version": "1.24.0"
+  "commit": "50f139fe4bb7a1568933830eefe8b51a7b75cb2c",
+  "version": "1.26.0"
 }

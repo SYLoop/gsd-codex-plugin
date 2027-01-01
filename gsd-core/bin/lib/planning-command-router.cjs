@@ -36,6 +36,7 @@ function routePlanningCommand({ args, ctx, raw, error, _planningInspect }) {
     const mod = _planningInspect ?? planningInspect;
     routeCjsCommandFamily({
         args,
+        cwd: ctx.projectRoot,
         subcommands: PLANNING_SUBCOMMANDS,
         unsupported: {},
         error,

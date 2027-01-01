@@ -42,6 +42,7 @@ exports.buildSourceReviewPrompt = buildSourceReviewPrompt;
 exports.dispatchReviewerLanes = dispatchReviewerLanes;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const prompt_budget_cjs_1 = require("./prompt-budget.cjs");
 const security_cjs_1 = require("./security.cjs");
 const review_lane_invocation_cjs_1 = require("./review-lane-invocation.cjs");
@@ -70,7 +71,7 @@ exports.SOURCE_REVIEW_PROHIBITIONS = Object.freeze([
 // in that same markdown. Every embedded string is checked against this ONE shared boundary.
 const CONTROL_CHAR = /[\x00-\x1f\x7f\u2028\u2029]/;
 function defaultWritePromptFile(filePath, content) {
-    node_fs_1.default.writeFileSync(filePath, content, 'utf8');
+    (0, shell_command_projection_cjs_1.platformWriteInPlaceSync)(filePath, content, 'utf8');
 }
 /**
  * Validate that every path is a non-empty string resolving INSIDE `repoRoot` — blocks `..`

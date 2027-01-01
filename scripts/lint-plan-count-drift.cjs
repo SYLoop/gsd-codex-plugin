@@ -125,9 +125,11 @@ const CORE_UTILS_EXEMPT_FUNCTIONS = new Set([
 // anywhere else in these same files is still caught. Mirrors the
 // CORE_UTILS_EXEMPT_FUNCTIONS mechanism above, generalized per-file.
 //
-//   - audit.cts resolveQuickTaskSummaryFile: scans a quick task's OWN
-//     directory (`.planning/quick/<task>/`) for that ONE task's completion
-//     record — not a phase directory's live-plan/summary counting question.
+//   - audit.cts resolveQuickTaskArtifactFile (behind
+//     resolveQuickTaskSummaryFile and, #6530, resolveQuickTaskPlanFile):
+//     scans a quick task's OWN directory (`.planning/quick/<task>/`) for that
+//     ONE task's completion record or plan — not a phase directory's
+//     live-plan/summary counting question, and no plan/summary pairing.
 //     #3458 follow-up extracted this out of `scanQuickTasks` (the prior
 //     exemption target) into its own function so `scanQuickTasks` (read) and
 //     `cmdAuditAcknowledge`'s quick_tasks writer share the ONE discovery
@@ -164,14 +166,23 @@ const CORE_UTILS_EXEMPT_FUNCTIONS = new Set([
 //     re-derive "is this a plan" — it answers a different, narrower question
 //     (does the canonical 2-digit numbering sequence have a gap) that the
 //     owner's boolean plan/summary classification cannot answer.
+//   - phase.cts summaryFilesAtRisk (#7521): the `phase remove` delete guard. It
+//     asks whether the folder holds ANY summary-named file that the delete would
+//     destroy, whatever its naming form — a delete guard, not a plan or summary
+//     count, and the counts stay with the owner.
+//   - review-run.cts isPlanningArtifact (#7878): it leaves planning files out of
+//     the source files of a code review. The names come from a SUMMARY, a flag or
+//     git, not from a listing of a phase folder, and nothing is counted or paired.
 const FUNCTION_SCOPED_EXEMPTIONS = new Map([
   [CORE_UTILS_FILE, CORE_UTILS_EXEMPT_FUNCTIONS],
-  [path.join('src', 'audit.cts'), new Set(['resolveQuickTaskSummaryFile'])],
+  [path.join('src', 'audit.cts'), new Set(['resolveQuickTaskArtifactFile'])],
   [path.join('src', 'gsd2-import.cts'), new Set(['readTasksDir'])],
   [path.join('src', 'estimate-cli.cts'), new Set(['collectCalibrationSamples'])],
   [path.join('src', 'roadmap.cts'), new Set(['cmdRoadmapAnnotateDependencies'])],
   [path.join('src', 'worktree-safety.cts'), new Set(['defaultFindSummaryFiles'])],
   [path.join('src', 'planning-snapshot.cts'), new Set(['buildPerPhasePlanScanFields'])],
+  [path.join('src', 'phase.cts'), new Set(['summaryFilesAtRisk'])],
+  [path.join('src', 'review-run.cts'), new Set(['isPlanningArtifact'])],
 ]);
 
 // Optional `export ` modifier: `collectCalibrationSamples` (estimate-cli.cts)

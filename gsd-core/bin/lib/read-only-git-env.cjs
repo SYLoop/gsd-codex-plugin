@@ -36,6 +36,8 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.GIT_LOCATION_ENV_VARS = void 0;
+exports.withGitConfig = withGitConfig;
+exports.onlyBareRepositoryConfig = onlyBareRepositoryConfig;
 exports.scrubGitLocationEnv = scrubGitLocationEnv;
 exports.readOnlyGitEnv = readOnlyGitEnv;
 /**
@@ -53,6 +55,28 @@ exports.GIT_LOCATION_ENV_VARS = [
     'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS',
     'GIT_REPLACE_REF_BASE', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR',
 ];
+/** How many `GIT_CONFIG_KEY_<n>` entries `env` hands to git. */
+function gitConfigCount(env) {
+    const count = Number(env.GIT_CONFIG_COUNT ?? 0);
+    return Number.isInteger(count) && count > 0 ? count : 0;
+}
+/**
+ * The variables that give git one config entry more than `env` holds, as `GIT_CONFIG_COUNT/KEY/VALUE`.
+ * Spread over `env`: the entries it already has stay.
+ */
+function withGitConfig(env, key, value) {
+    const n = gitConfigCount(env);
+    return { GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: key, [`GIT_CONFIG_VALUE_${n}`]: value };
+}
+/**
+ * True when each entry is one that `gsd_run` sets for its own git children (#7875): `safe.bareRepository`
+ * and `core.fsmonitor`. Neither changes discovery that starts outside a bare repository.
+ */
+function onlyBareRepositoryConfig(env) {
+    const count = gitConfigCount(env);
+    return count > 0 && Array.from({ length: count }, (_, i) => env[`GIT_CONFIG_KEY_${i}`])
+        .every((key) => ['safe.barerepository', 'core.fsmonitor'].includes(key?.toLowerCase() ?? ''));
+}
 /** Copy of `env` without the repo-location vars; case-insensitive (Windows keeps `Git_Dir` casing). */
 function scrubGitLocationEnv(env) {
     return Object.fromEntries(Object.entries(env).filter(([k]) => !exports.GIT_LOCATION_ENV_VARS.includes(k.toUpperCase())));

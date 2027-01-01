@@ -19,6 +19,7 @@
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
+const node_crypto_1 = __importDefault(require("node:crypto"));
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const project_context_cjs_1 = require("./project-context.cjs");
@@ -26,10 +27,11 @@ const node_child_process_1 = require("node:child_process");
 const frontmatter_fence_cjs_1 = require("./frontmatter-fence.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- io.cjs is an export= CommonJS module
 const ioMod = require("./io.cjs");
-const { output, error, ERROR_REASON, formatDiagnosticToken } = ioMod;
+const { output, error, ERROR_REASON, formatDiagnosticToken, refuseShellUnsafeText } = ioMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const stateContract = require("./state-contract.cjs");
 const { publishStateContract } = stateContract;
+const git_info_exclude_cjs_1 = require("./git-info-exclude.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-loader.cjs is an export= CommonJS module
 const configLoaderMod = require("./config-loader.cjs");
 const { loadConfig } = configLoaderMod;
@@ -42,10 +44,10 @@ const coreUtilsMod = require("./core-utils.cjs");
 // generative-fix divergence CLAUDE.md warns about. Collapsed onto core-utils'
 // copy, which was already the leaf owner, so there is no second surface left to
 // drift and no parity test needed to police one.
-const { toPosixPath, generateSlugInternal, readSubdirectories, extractCanonicalPlanId, findUnsummarizedPlans, } = coreUtilsMod;
+const { toPosixPath, generateSlugInternal, readSubdirectories, extractCanonicalPlanId, } = coreUtilsMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-id.cjs is an export= CommonJS module
 const phaseIdMod = require("./phase-id.cjs");
-const { normalizePhaseName, phaseMarkdownRegexSource, comparePhaseNum, matchPhaseDirs, phaseLookupQuery, phaseNumberForMatch, phaseKeyFromDir, customPhaseDirectoryParts, customDirectoryOwner, phaseScanTokenSource, phaseNumberTokenSource, CUSTOM_PHASE_ID_FILE, isCustomPhaseId, isSentinelPhaseId, scopeToPhase, parsePhaseId, renderPhaseId, renderMilestoneId, toDir, phaseHeadingPrefixSrcFor, parsePhaseChecklistLine, PHASE_HEADING_BASELINE, OPTIONAL_PROJECT_CODE_PREFIX_SOURCE, OPTIONAL_PHASE_TAG_SOURCE, PHASE_NUMBER_TOKEN_SOURCE, buildPhaseDeclarationScans, BRACKET_DIR_PREFIX_SRC, tokenizePhaseDependencyReferences, foldBracketId, } = phaseIdMod;
+const { normalizePhaseName, phaseMarkdownRegexSource, comparePhaseNum, matchPhaseDirs, phaseLookupQuery, phaseKeyFromDir, customPhaseDirectoryParts, customDirectoryOwner, phaseScanTokenSource, phaseNumberTokenSource, CUSTOM_PHASE_ID_FILE, isCustomPhaseId, isSentinelPhaseId, scopeToPhase, parsePhaseId, renderPhaseId, renderMilestoneId, toDir, phaseHeadingPrefixSrcFor, parsePhaseChecklistLine, PHASE_HEADING_BASELINE, OPTIONAL_PROJECT_CODE_PREFIX_SOURCE, OPTIONAL_PHASE_TAG_SOURCE, PHASE_NUMBER_TOKEN_SOURCE, buildPhaseDeclarationScans, BRACKET_DIR_PREFIX_SRC, tokenizePhaseDependencyReferences, foldBracketId, } = phaseIdMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const phaseIdDisplayMod = require("./phase-id-display.cjs");
 // #4304: reuse the Phase Id Display Module's milestone/phase
@@ -59,7 +61,10 @@ const gate_exit_cjs_1 = require("./gate-exit.cjs");
 const gate_verdict_cjs_1 = require("./gate-verdict.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-locator.cjs is an export= CommonJS module
 const phaseLocatorMod = require("./phase-locator.cjs");
-const { phaseDirectoryOptions, findPhaseInternal, getArchivedPhaseDirs, listMilestonePhaseDirs, listAllPhaseDirs, resolvePhaseDirectoryLookup, matchPhaseDirsForLookup, } = phaseLocatorMod;
+const { phaseDirectoryOptions, findPhaseInternal, resolvePhaseDirectory, getArchivedPhaseDirs, listMilestonePhaseDirs, listAllPhaseDirs, resolvePhaseDirectoryLookup, lookupPhaseInDir, refuseUnsafePhaseFolder, } = phaseLocatorMod;
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- cli-exit.cjs is an export= CommonJS module (#7976)
+const cliExitMod = require("./cli-exit.cjs");
+const { ExitError } = cliExitMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- planning-scope.cjs is an export= CommonJS module
 const planningScopeMod = require("./planning-scope.cjs");
 const { SCOPE } = planningScopeMod;
@@ -103,6 +108,7 @@ const planning_document_cjs_1 = require("./planning-document.cjs");
 const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
 const clock_cjs_1 = require("./clock.cjs");
 const state_transition_cjs_1 = require("./state-transition.cjs");
+const state_document_cjs_1 = require("./state-document.cjs");
 const markdown_table_cjs_2 = require("./markdown-table.cjs");
 const markdown_sectionizer_cjs_1 = require("./markdown-sectionizer.cjs");
 const security_cjs_1 = require("./security.cjs");
@@ -110,7 +116,7 @@ const security_cjs_1 = require("./security.cjs");
 const phase_status_cjs_1 = require("./phase-status.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- roadmap.cjs is an export= CommonJS module
 const roadmapMod = require("./roadmap.cjs");
-const { buildPhaseHeadingRegex, findPhaseTableHeader, editProgressTableSlice, foldPhaseId, insideOpenDetails, checklistEntrySrc } = roadmapMod;
+const { buildPhaseHeadingRegex, findPhaseTableHeader, phaseTableFor, editProgressTableSlice, foldPhaseId, insideOpenDetails, checklistEntrySrc } = roadmapMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- uat-predicate.cjs is an export= CommonJS module
 const uatPredicate = require("./uat-predicate.cjs");
 const { evaluateUatPassed } = uatPredicate;
@@ -124,7 +130,7 @@ const verifyMod = require("./verify.cjs");
 const { readVerificationStatus, VERIFICATION_STATUS, findVerificationStatusError } = verificationMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- plan-dependency-graph.cjs is an export= CommonJS module
 const planDependencyGraphMod = require("./plan-dependency-graph.cjs");
-const { computeHaltPropagation, buildSummaryFileIndex, isSummaryFileHalted, isSummaryFileBlocked } = planDependencyGraphMod;
+const { computeHaltPropagation, buildSummaryFileIndex, isSummaryFileHalted } = planDependencyGraphMod;
 // #612: `resolvePhaseIdConvention` selects the write-time milestone-scope
 // guard's terminator vocabulary (see assertDescriptionPreservesMilestoneScope).
 const { planningDir, withPlanningLock, listAvailableWorkstreams, peekActiveWorkstream, diagnoseUnresolvedActiveWorkstream, describeUnresolvedWorkstreamReason, resolveEnvWorkstream, resolvePhaseIdConvention, } = planningWorkspace;
@@ -133,7 +139,7 @@ const milestoneLockMod = require("./milestone-lock.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planDocumentMod = require("./plan-document.cjs");
 const { parsePlanDocument, planIdFromFile } = planDocumentMod;
-const { readModifyWriteStateMd, stateExtractField, stateReplaceField, syncAndPreserveStateMd, assertVerificationReportsReadable, withStateLock, updatePerformanceMetricsSection, } = stateMod;
+const { stateExtractField, stateReplaceField, syncAndPreserveStateMd, assertVerificationReportsReadable, withStateLock, updatePerformanceMetricsSection, } = stateMod;
 // #4304: matchPhaseDirs admits legacy directories under bracket mode for
 // migration compatibility. Only a directory carrying the owner grammar's
 // bracket prefix may enter bracket-only result parsing.
@@ -165,14 +171,13 @@ function describeNonCanonicalPlans(dirFiles, matchedFiles) {
         return null;
     return (`Found ${offenders.length} plan-shaped file(s) in this phase that don't match the canonical ` +
         `naming convention "{padded_phase}-{NN}-PLAN.md" (or bare "PLAN.md") and were skipped: ` +
-        offenders.map((f) => `"${f}"`).join(', ') +
+        offenders.map((f) => `"${planScanMod.printableName(f)}"`).join(', ') +
         `. Rename to the canonical form (e.g. "01-01-PLAN.md") so the executor can detect them. ` +
         `See agents/gsd-planner.md write_phase_prompt step for the full contract.`);
 }
 function cmdPhasesList(ctx, options, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhasesList');
-    const cwd = ctx.projectRoot;
-    const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+    const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
     const { type, phase, includeArchived } = options;
     if (!node_fs_1.default.existsSync(phasesDir)) {
         if (type) {
@@ -202,31 +207,34 @@ function cmdPhasesList(ctx, options, raw) {
         // physical set; only a question about outstanding WORK wants the live
         // set"): a LOOKUP wants the physical set; only "which phases belong to
         // this milestone" wants the scoped set.
-        const archivedLabels = includeArchived
-            ? getArchivedPhaseDirs(ctx).map((a) => `${a.name} [${a.milestone}]`)
-            : [];
+        const archived = includeArchived ? getArchivedPhaseDirs(ctx) : [];
+        const archivedLabels = archived.map((a) => `${a.name} [${a.milestone}]`);
         let dirs;
         // #3185 (ADR-3180 Decision 2): the enumeration's scope, so a consumer
         // can tell a genuinely-empty milestone from one it could not scope. Only
         // the ENUMERATION path scopes anything; the LOOKUP path below has no
         // enumeration to report a scope for.
         let phaseScope = null;
+        let picked = null;
         if (phase) {
-            // LOOKUP (b): search the physical set, plus archived when asked.
-            const lookupPool = [...readSubdirectories(phasesDir, true), ...archivedLabels];
+            // LOOKUP (b): search the physical set, plus archived when asked (#3185).
+            // Under bracket, the active project+milestone identity wins before legacy
+            // names; other milestones' directories are never first-picked.
             const directoryContext = phaseDirectoryOptions(ctx);
             const lookup = resolvePhaseDirectoryLookup(ctx, phase, undefined, directoryContext);
-            // The pool is #3185's (physical set + archived); the matcher is this
-            // PR's. `dirs` is deliberately not read here: on this base it is not
-            // assigned until the branch below picks a match. Under bracket, the
-            // active project+milestone identity wins before migration-window legacy
-            // names; differently-qualified historical dirs are never first-picked.
-            const { matches } = matchPhaseDirsForLookup(lookupPool, lookup, undefined, directoryContext);
+            const { matches } = lookupPhaseInDir(phasesDir, lookup, {
+                directoryContext,
+                candidates: (entries) => [
+                    ...entries.filter((e) => e.isDirectory()).map((e) => e.name).sort((a, b) => comparePhaseNum(a, b)),
+                    ...archivedLabels,
+                ],
+            });
             const match = matches[0];
             if (!match) {
                 output({ files: [], count: 0, phase_dir: null, error: 'Phase not found' }, raw, '');
                 return;
             }
+            picked = match;
             dirs = [match];
         }
         else {
@@ -238,6 +246,14 @@ function cmdPhasesList(ctx, options, raw) {
             const directoryContext = phaseDirectoryOptions(ctx);
             dirs.sort((a, b) => comparePhaseNum(a, b, directoryContext));
         }
+        // #7976: every name this command gives out goes into shell text in workflows.
+        for (const folder of archived) {
+            if (dirs.includes(`${folder.name} [${folder.milestone}]`))
+                refuseUnsafePhaseFolder(ctx, folder.fullPath);
+        }
+        for (const dir of dirs)
+            if (!archivedLabels.includes(dir))
+                refuseUnsafePhaseFolder(ctx, node_path_1.default.join(phasesDir, dir));
         if (type) {
             const files = [];
             const warnings = [];
@@ -280,7 +296,7 @@ function cmdPhasesList(ctx, options, raw) {
             const result = {
                 files,
                 count: files.length,
-                phase_dir: phase ? dirs[0].replace(/^\d+(?:\.\d+)*-?/, '') : null,
+                phase_dir: picked !== null ? picked.replace(/^\d+(?:\.\d+)*-?/, '') : null,
                 // #3185 (ADR-3180 Decision 2): the enumeration's scope, so a consumer
                 // can tell a genuinely-empty milestone from one it could not scope.
                 phase_scope: phaseScope,
@@ -295,14 +311,16 @@ function cmdPhasesList(ctx, options, raw) {
         output({ directories: dirs, count: dirs.length, phase_scope: phaseScope }, raw, dirs.join('\n'));
     }
     catch (e) {
+        // A refusal has written its message already.
+        if (e instanceof ExitError)
+            throw e;
         const msg = e instanceof Error ? e.message : String(e);
         error('Failed to list phases: ' + msg);
     }
 }
 function cmdPhaseNextDecimal(ctx, basePhase, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseNextDecimal');
-    const cwd = ctx.projectRoot;
-    const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+    const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
     const lookup = resolvePhaseDirectoryLookup(ctx, basePhase);
     const normalized = lookup.normalized;
     // #4304: base existence and decimal-child inventory must resolve through
@@ -310,7 +328,7 @@ function cmdPhaseNextDecimal(ctx, basePhase, raw) {
     // the latter still called the legacy-only scanner, proposing an occupied
     // bracket sub-phase. Legacy conventions retain their historical call and
     // output spelling byte-for-byte.
-    const convention = resolvePhaseIdConvention(cwd) === 'bracket' ? 'bracket' : undefined;
+    const convention = resolvePhaseIdConvention(ctx) === 'bracket' ? 'bracket' : undefined;
     const bracketContext = convention === 'bracket'
         ? bracketWriteContext(ctx, loadConfig(ctx))
         : null;
@@ -320,17 +338,21 @@ function cmdPhaseNextDecimal(ctx, basePhase, raw) {
         const bracketScanMeta = { bracketSpellingFound: false };
         const scanDecimals = (roadmapContent) => {
             const found = bracketContext
-                ? scanExistingBracketDecimalPhaseNumbers(phasesDir, roadmapContent ? extractCurrentMilestone(roadmapContent, cwd) : '', normalized, bracketContext, bracketScanMeta)
+                ? scanExistingBracketDecimalPhaseNumbers(phasesDir, roadmapContent ? extractCurrentMilestone(roadmapContent, ctx) : '', normalized, bracketContext, bracketScanMeta)
                 : scanExistingDecimalPhaseNumbers(phasesDir, roadmapContent, normalized);
             for (const n of found)
                 decimalSet.add(n);
         };
         if (node_fs_1.default.existsSync(phasesDir)) {
-            const entries = node_fs_1.default.readdirSync(phasesDir, { withFileTypes: true });
-            const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-            baseExists = matchPhaseDirs(dirs, normalized, convention, lookup.bracketContext, phaseDirectoryOptions(ctx)).matches.length > 0;
+            // One pass on the canonical spelling: no legacy second pass.
+            const { matches, readError } = lookupPhaseInDir(phasesDir, { ...lookup, legacyNormalized: undefined }, {
+                directoryContext: phaseDirectoryOptions(ctx),
+            });
+            if (readError)
+                throw readError;
+            baseExists = matches.length > 0;
         }
-        const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
+        const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
         if (node_fs_1.default.existsSync(roadmapPath)) {
             try {
                 const roadmapContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
@@ -381,14 +403,13 @@ function cmdPhaseNextDecimal(ctx, basePhase, raw) {
     }
 }
 function getRoadmapModeForPhase(ctx, phaseNum) {
-    const cwd = ctx.projectRoot;
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
+    const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
     if (!node_fs_1.default.existsSync(roadmapPath))
         return null;
     const rawContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
-    const milestoneContent = extractCurrentMilestone(rawContent, cwd);
+    const milestoneContent = extractCurrentMilestone(rawContent, ctx);
     const fullContent = stripShippedMilestones(rawContent);
-    const convention = resolvePhaseIdConvention(cwd);
+    const convention = resolvePhaseIdConvention(ctx);
     // LABEL_ONLY preserves the legacy `Phase N:` reader while adding the
     // opted-in bracket heading alternative for both the target and its boundary.
     const headingIntro = phaseHeadingPrefixSrcFor(PHASE_HEADING_BASELINE.LABEL_ONLY, convention);
@@ -420,13 +441,12 @@ function getRoadmapModeForPhase(ctx, phaseNum) {
     }
     return null;
 }
-function cmdPhaseMvpMode(ctx, args, raw) {
+function cmdPhaseMvpMode(ctx, phaseNum, cliFlagPresent, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseMvpMode');
-    const phaseNum = args[0];
     if (!phaseNum) {
         error('Usage: phase.mvp-mode <phase-number> [--cli-flag]', ERROR_REASON.USAGE);
+        return;
     }
-    const cliFlagPresent = args.includes('--cli-flag');
     const roadmapMode = getRoadmapModeForPhase(ctx, phaseNum);
     const config = loadConfig(ctx);
     const configMvpMode = Boolean(config.mvp_mode);
@@ -461,18 +481,17 @@ function cmdPhaseMvpMode(ctx, args, raw) {
  * the project-wide `workflow.tdd_mode` config default. Mirrors
  * `cmdPhaseMvpMode`'s precedence-cascade shape immediately above.
  */
-function cmdPhaseTddApplicable(ctx, args, raw) {
+function cmdPhaseTddApplicable(ctx, planPath, cliFlagPresent, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseTddApplicable');
     const cwd = ctx.projectRoot;
-    const planPath = args[0];
     if (!planPath) {
         error('Usage: phase.tdd-applicable <plan-file> [--cli-flag]', ERROR_REASON.USAGE);
+        return;
     }
     const resolvedPath = node_path_1.default.isAbsolute(planPath) ? planPath : node_path_1.default.join(cwd, planPath);
     if (!node_fs_1.default.existsSync(resolvedPath)) {
         error(`Plan file not found: ${planPath}`, ERROR_REASON.PHASE_NOT_FOUND);
     }
-    const cliFlagPresent = args.includes('--cli-flag');
     const content = node_fs_1.default.readFileSync(resolvedPath, 'utf-8');
     const doc = parsePlanDocument(content, resolvedPath);
     const planType = doc.type;
@@ -505,152 +524,134 @@ function cmdPhaseTddApplicable(ctx, args, raw) {
         cli_flag_present: cliFlagPresent,
     }, raw);
 }
-function cmdFindPhase(ctx, phase, raw) {
+/**
+ * #6978: a `find-phase --milestone` value: a milestone version written `1.0` or `v1.0` (a leading digit after the
+ * optional `v`, then letters, digits, `.`, `_` or `-`; the archive grammar `milestones/v<version>-phases/` admits only a
+ * digit-led version). It is compared with directory names and never joined into a path.
+ */
+const FIND_PHASE_MILESTONE_RE = /^[vV]?\d[A-Za-z0-9._-]{0,62}$/;
+/**
+ * #6978: the milestone a `find-phase --milestone` names, or null without the flag. The CLI seam has already refused a
+ * missing, empty or second value.
+ */
+function findPhaseMilestone(milestone) {
+    if (milestone == null)
+        return null;
+    if (!FIND_PHASE_MILESTONE_RE.test(milestone)) {
+        error(`find-phase: --milestone ${JSON.stringify(milestone.slice(0, 80))} is not a milestone version; write it 1.0 or v1.0`, ERROR_REASON.USAGE);
+    }
+    return milestone;
+}
+function cmdFindPhase(ctx, phase, raw, options = {}) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdFindPhase');
     const cwd = ctx.projectRoot;
+    // #6978: refused before anything is searched. With --milestone the phase slot must hold a phase, not the flag (no
+    // phase given) or another flag; without it a flag-shaped phase is looked up as before.
+    const milestone = findPhaseMilestone(options.milestone);
+    if (milestone !== null && (!phase || phase.startsWith('--'))) {
+        error('find-phase: --milestone needs a phase first: find-phase <phase> --milestone <version>', ERROR_REASON.USAGE);
+    }
     if (!phase) {
         error('phase identifier required');
     }
-    const planBase = planningDir(cwd);
+    // ADR-7241 (#7253): the phase locator resolves the reference; this command only shapes the answer.
     const directoryContext = phaseDirectoryOptions(ctx);
-    const lookup = resolvePhaseDirectoryLookup(ctx, phase, undefined, directoryContext);
-    const { normalized, convention } = lookup;
-    // #5676: `lookup.convention` is only ever 'bracket'; the directory token grammar
-    // (`03-02-beta` -> `03-02` + `beta`) needs the repo's own convention.
-    const tokenConvention = resolvePhaseIdConvention(cwd);
-    const notFound = {
-        found: false,
-        directory: null,
-        phase_number: null,
-        phase_name: null,
-        plans: [],
-        summaries: [],
-        // #3218: scalar counts alongside the arrays above. Left `null` (not `0`)
-        // when the phase can't be resolved at all — a fabricated `0` here would
-        // read identically to "phase exists with zero plans", which is a real,
-        // distinct answer (see the `status: superseded` case below).
-        plan_count: null,
-        summary_count: null,
-        plan_count_all: null,
-        searched_directories: [],
+    const resolution = resolvePhaseDirectory(ctx, phase, { context: directoryContext, milestone });
+    const resolved = resolution.status === 'directory' ? resolution.phase : null;
+    if (!resolved || resolved.directory === null) {
+        const { candidates, normalized } = resolution;
+        // #2237: several matches name no directory, so nothing can write into another project's or milestone's phase.
+        const remedy = resolution.location === 'active'
+            ? 'Set a distinct project_code in .planning/config.json to scope resolution.'
+            : 'Pass --milestone <version> to search one milestone, or keep one directory per phase number.';
+        output({
+            found: false,
+            directory: null,
+            phase_number: null,
+            phase_name: null,
+            plans: [],
+            summaries: [],
+            // #3218: scalar counts alongside the arrays above. Left `null` (not `0`)
+            // when the phase can't be resolved at all — a fabricated `0` here would
+            // read identically to "phase exists with zero plans", which is a real,
+            // distinct answer (see the `status: superseded` case below).
+            plan_count: null,
+            summary_count: null,
+            plan_count_all: null,
+            searched_directories: resolution.searched,
+            ...(resolution.status === 'ambiguous' ? {
+                ambiguous_matches: candidates,
+                warning: `Phase ${normalized} is ambiguous: ${candidates.length} directories match (${candidates.map(m => `"${m}"`).join(', ')}). ${remedy}`,
+            } : {}),
+        }, raw, '');
+        return;
+    }
+    const phaseDir = node_path_1.default.join(cwd, resolved.directory);
+    const match = node_path_1.default.basename(phaseDir);
+    // #5676: the directory token grammar (`03-02-beta` -> `03-02` + `beta`) needs the repo's own convention.
+    const tokenConvention = resolvePhaseIdConvention(ctx);
+    let phaseNumber = resolved.phase_number;
+    let phaseName = resolved.phase_name;
+    // ADR-7241 §3 keeps find-phase's values. The record splits some names elsewhere (`PROJ-03-x` is `PROJ-03` there and `03`
+    // here; `03-02-x` is `03-02` there and `03` here), so a non-bracket directory's number and name are read from it here.
+    if (!(tokenConvention === 'bracket' && BRACKET_DIRECTORY_PREFIX_RE.test(foldBracketId(match)))) {
+        const custom = phaseIdMod.customPhaseQuery(phase, phaseLocatorMod.phaseDirectoryContextForRoot(directoryContext, node_path_1.default.dirname(phaseDir)));
+        const customParts = custom ? customPhaseDirectoryParts(match, custom) : null;
+        const tokenSource = phaseNumberTokenSource(tokenConvention);
+        const dirMatch = match.match(new RegExp(`^${OPTIONAL_PROJECT_CODE_PREFIX_SOURCE}(${tokenSource})-?(.*)`, 'i'))
+            || match.match(new RegExp(`^(${tokenSource})-?(.*)`, 'i'));
+        phaseNumber = customParts?.id || (dirMatch ? dirMatch[1] : resolution.normalized);
+        phaseName = customParts?.slug || dirMatch?.[2] || null;
+    }
+    const phaseFiles = node_fs_1.default.readdirSync(phaseDir);
+    // #3183: canonical, live (superseded-excluded) plan/summary sets
+    // (root+nested) from the single owner, rather than a root-only
+    // isCanonicalPlanFile filter + hand-rolled summary filter.
+    //
+    // #2893 (regression fix): both `plans` and the naming-diagnostic
+    // "matched" set are further intersected with the STRICT
+    // `isCanonicalPlanFile` predicate — scanPhasePlans's own
+    // planFiles/allPlanFiles carry `isRootPlanFile`'s loose `/PLAN/i`
+    // fallback (deliberately permissive for live-plan COUNTING elsewhere),
+    // which silently recognized a non-canonically-named file (e.g.
+    // `01-PLAN-01-foundation.md`) as a valid plan here and defeated this
+    // command's #2893 naming-convention diagnostic (no warning, offender
+    // listed in `plans` as if valid).
+    const phaseScan = scanPhasePlans(phaseDir);
+    const plans = phaseScan.planFiles.filter(isCanonicalPlanFile).sort();
+    const summaries = phaseScan.summaryFiles.slice().sort();
+    // describeNonCanonicalPlans is a NAMING-CONVENTION diagnostic, unrelated
+    // to supersession — compare against allPlanFiles (every plan-shaped file
+    // the owner recognizes, canonical or not) rather than the live-only
+    // `plans`, so a superseded-but-canonically-named plan is not misreported
+    // as a naming violation.
+    const canonicalAllPlanFiles = phaseScan.allPlanFiles.filter(isCanonicalPlanFile);
+    const planNamingWarning = describeNonCanonicalPlans(phaseFiles, canonicalAllPlanFiles);
+    const result = {
+        found: true,
+        directory: resolved.directory,
+        phase_number: phaseNumber,
+        phase_name: phaseName,
+        plans,
+        summaries,
+        // #3218: scalar counts additive alongside `plans[]`/`summaries[]`,
+        // which stay unchanged for existing consumers. Naming mirrors
+        // `roadmap.analyze`'s `plan_count`/`summary_count` (live, i.e.
+        // status:superseded EXCLUDED — same set as `plans`/`summaries`
+        // above) so the two surfaces read alike. `plan_count_all` is the
+        // PHYSICAL count — every canonically-named plan file on disk,
+        // status:superseded INCLUDED, same set `planNamingWarning` above
+        // diffs against (`canonicalAllPlanFiles`). The `_all` suffix
+        // deliberately echoes `scanPhasePlans`'s own `allPlanFiles` field so
+        // a reader can trace the name back to its source rather than guess
+        // which of two similarly-named integers is the filtered one.
+        plan_count: plans.length,
+        summary_count: summaries.length,
+        plan_count_all: canonicalAllPlanFiles.length,
     };
-    const searchDirs = [];
-    const flatPhasesDir = node_path_1.default.join(planBase, 'phases');
-    if (node_fs_1.default.existsSync(flatPhasesDir))
-        searchDirs.push(flatPhasesDir);
-    try {
-        const milestonesDir = node_path_1.default.join(planBase, 'milestones');
-        const entries = node_fs_1.default
-            .readdirSync(milestonesDir, { withFileTypes: true })
-            .filter((e) => e.isDirectory() && /^v\d+.*-phases$/.test(e.name))
-            .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        for (const e of entries) {
-            searchDirs.push(node_path_1.default.join(milestonesDir, e.name));
-        }
-    }
-    catch {
-        /* no milestones dir */
-    }
-    notFound.searched_directories = searchDirs.map((searchDir) => toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planBase), node_path_1.default.relative(planBase, searchDir))));
-    for (const searchDir of searchDirs) {
-        const searchContext = phaseLocatorMod.phaseDirectoryContextForRoot(directoryContext, searchDir);
-        const custom = phaseIdMod.customPhaseQuery(phase, searchContext);
-        try {
-            const entries = node_fs_1.default.readdirSync(searchDir, { withFileTypes: true });
-            const dirs = entries
-                .filter((e) => e.isDirectory())
-                .map((e) => e.name)
-                .sort((a, b) => comparePhaseNum(a, b, searchContext));
-            // #2237: fail loud when multiple directories match the same bare phase
-            // number — prevents cross-project file writes when unrelated projects
-            // share a .planning/phases/ tree.
-            // #2528: selection delegates to the canonical two-pass matcher (exact
-            // token match, then the bare-integer leading-digit-run fallback) shared
-            // with the locator and the phase-plan-index scan.
-            const { matches, usedBareFallback } = matchPhaseDirsForLookup(dirs, lookup, searchDir === flatPhasesDir ? undefined : null, searchContext);
-            if (matches.length === 0)
-                continue;
-            if (matches.length > 1) {
-                output({
-                    ...notFound,
-                    ambiguous_matches: matches,
-                    warning: `Phase ${normalized} is ambiguous: ${matches.length} directories match (${matches.map(m => `"${m}"`).join(', ')}). Set a distinct project_code in .planning/config.json to scope resolution.`,
-                }, raw, '');
-                return;
-            }
-            const match = matches[0];
-            const isBracketDirectory = convention === 'bracket'
-                && BRACKET_DIRECTORY_PREFIX_RE.test(foldBracketId(match));
-            const dirMatch = isBracketDirectory
-                ? null
-                : match.match(new RegExp(`^${OPTIONAL_PROJECT_CODE_PREFIX_SOURCE}(${phaseNumberTokenSource(tokenConvention)})-?(.*)`, 'i')) || match.match(new RegExp(`^(${phaseNumberTokenSource(tokenConvention)})-?(.*)`, 'i'));
-            const customParts = custom ? customPhaseDirectoryParts(match, custom) : null;
-            const phaseNumber = isBracketDirectory
-                ? phaseNumberForMatch(match, usedBareFallback, convention)
-                : customParts?.id || (dirMatch ? dirMatch[1] : normalized);
-            let phaseName = customParts?.slug || (dirMatch && dirMatch[2] ? dirMatch[2] : null);
-            if (isBracketDirectory) {
-                const id = parsePhaseId(match);
-                const idToken = `${id.phase}${id.subphase ? `.${id.subphase}` : ''}`;
-                phaseName = match.slice(`${id.project}.${id.milestone}-${idToken}`.length).replace(/^-/, '') || null;
-            }
-            const phaseDir = node_path_1.default.join(searchDir, match);
-            const phaseFiles = node_fs_1.default.readdirSync(phaseDir);
-            // #3183: canonical, live (superseded-excluded) plan/summary sets
-            // (root+nested) from the single owner, rather than a root-only
-            // isCanonicalPlanFile filter + hand-rolled summary filter.
-            //
-            // #2893 (regression fix): both `plans` and the naming-diagnostic
-            // "matched" set are further intersected with the STRICT
-            // `isCanonicalPlanFile` predicate — scanPhasePlans's own
-            // planFiles/allPlanFiles carry `isRootPlanFile`'s loose `/PLAN/i`
-            // fallback (deliberately permissive for live-plan COUNTING elsewhere),
-            // which silently recognized a non-canonically-named file (e.g.
-            // `01-PLAN-01-foundation.md`) as a valid plan here and defeated this
-            // command's #2893 naming-convention diagnostic (no warning, offender
-            // listed in `plans` as if valid).
-            const phaseScan = scanPhasePlans(phaseDir);
-            const plans = phaseScan.planFiles.filter(isCanonicalPlanFile).sort();
-            const summaries = phaseScan.summaryFiles.slice().sort();
-            // describeNonCanonicalPlans is a NAMING-CONVENTION diagnostic, unrelated
-            // to supersession — compare against allPlanFiles (every plan-shaped file
-            // the owner recognizes, canonical or not) rather than the live-only
-            // `plans`, so a superseded-but-canonically-named plan is not misreported
-            // as a naming violation.
-            const canonicalAllPlanFiles = phaseScan.allPlanFiles.filter(isCanonicalPlanFile);
-            const planNamingWarning = describeNonCanonicalPlans(phaseFiles, canonicalAllPlanFiles);
-            const result = {
-                found: true,
-                directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planBase), node_path_1.default.relative(planBase, searchDir), match)),
-                phase_number: phaseNumber,
-                phase_name: phaseName,
-                plans,
-                summaries,
-                // #3218: scalar counts additive alongside `plans[]`/`summaries[]`,
-                // which stay unchanged for existing consumers. Naming mirrors
-                // `roadmap.analyze`'s `plan_count`/`summary_count` (live, i.e.
-                // status:superseded EXCLUDED — same set as `plans`/`summaries`
-                // above) so the two surfaces read alike. `plan_count_all` is the
-                // PHYSICAL count — every canonically-named plan file on disk,
-                // status:superseded INCLUDED, same set `planNamingWarning` above
-                // diffs against (`canonicalAllPlanFiles`). The `_all` suffix
-                // deliberately echoes `scanPhasePlans`'s own `allPlanFiles` field so
-                // a reader can trace the name back to its source rather than guess
-                // which of two similarly-named integers is the filtered one.
-                plan_count: plans.length,
-                summary_count: summaries.length,
-                plan_count_all: canonicalAllPlanFiles.length,
-            };
-            if (planNamingWarning)
-                result['warning'] = planNamingWarning;
-            output(result, raw, result['directory']);
-            return;
-        }
-        catch {
-            continue;
-        }
-    }
-    output(notFound, raw, '');
+    if (planNamingWarning)
+        result['warning'] = planNamingWarning;
+    output(result, raw, resolved.directory);
 }
 /**
  * Resolve a raw `depends_on` token to the `RawPlan.id` it refers to
@@ -799,24 +800,21 @@ function computeDependencyLevels(rawPlans, planMap, canonicalToId, shortFormToId
  * lookups that must agree with it (#6213 `resolvePlanAgentHint`) cannot drift from it.
  */
 function locatePlanIndexPhaseDir(ctx, phase) {
-    const cwd = ctx.projectRoot;
-    const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+    const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
     const directoryContext = phaseDirectoryOptions(ctx);
     const lookup = resolvePhaseDirectoryLookup(ctx, phase, undefined, directoryContext);
     const { normalized } = lookup;
     let phaseDir = null;
     let ambiguousMatches = null;
     try {
-        const entries = node_fs_1.default.readdirSync(phasesDir, { withFileTypes: true });
-        const dirs = entries
-            .filter((e) => e.isDirectory())
-            .map((e) => e.name)
-            .sort((a, b) => comparePhaseNum(a, b, directoryContext));
-        // #2528: selection delegates to the canonical two-pass matcher shared with
-        // the locator and the find-phase scan (this site previously first-matched
-        // with `.find()` and had no multi-match guard — the #2237 fail-loud rule
-        // now applies here too, so the three resolution paths cannot disagree).
-        const { matches } = matchPhaseDirsForLookup(dirs, lookup, undefined, directoryContext);
+        const { matches } = lookupPhaseInDir(phasesDir, lookup, {
+            directoryContext,
+            candidates: (entries) => entries
+                .filter((e) => e.isDirectory())
+                .map((e) => e.name)
+                .sort((a, b) => comparePhaseNum(a, b, directoryContext)),
+        });
+        // #2528, #2237: several directories for one phase are reported, never first-picked.
         if (matches.length > 1) {
             ambiguousMatches = matches;
         }
@@ -825,7 +823,7 @@ function locatePlanIndexPhaseDir(ctx, phase) {
         }
     }
     catch {
-        // phases dir doesn't exist
+        // unusable directory names: not found
     }
     return { phaseDir, normalized, ambiguousMatches };
 }
@@ -897,9 +895,8 @@ function readPhaseDirAgentHints(phaseDir) {
  */
 function listAllPhaseAgentHints(ctx) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'listAllPhaseAgentHints');
-    const cwd = ctx.projectRoot;
     try {
-        const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+        const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
         const hints = [];
         for (const dirName of listMilestonePhaseDirs(phasesDir, { ctx }).value) {
             hints.push(...readPhaseDirAgentHints(node_path_1.default.join(phasesDir, dirName)));
@@ -917,11 +914,10 @@ function listAllPhaseAgentHints(ctx) {
  */
 function resolvePlanAgentHintAcrossPhases(ctx, planId) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'resolvePlanAgentHintAcrossPhases');
-    const cwd = ctx.projectRoot;
     try {
         if (!planId)
             return { matches: 0, hint: null };
-        const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+        const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
         const found = [];
         for (const dirName of listMilestonePhaseDirs(phasesDir, { ctx }).value) {
             const phaseDir = node_path_1.default.join(phasesDir, dirName);
@@ -946,7 +942,6 @@ function resolvePlanAgentHintAcrossPhases(ctx, planId) {
  */
 function resolvePlanExecutorRuntime(ctx, phase, planId) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'resolvePlanExecutorRuntime');
-    const cwd = ctx.projectRoot;
     try {
         if (!planId)
             return null;
@@ -964,7 +959,7 @@ function resolvePlanExecutorRuntime(ctx, phase, planId) {
             planPath = node_path_1.default.join(phaseDir, planFile);
         }
         else {
-            const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+            const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
             const found = [];
             for (const dirName of listMilestonePhaseDirs(phasesDir, { ctx }).value) {
                 const phaseDir = node_path_1.default.join(phasesDir, dirName);
@@ -993,7 +988,7 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
     if (ambiguousMatches) {
         output({
             phase: normalized,
-            error: `Phase ${normalized} is ambiguous: ${ambiguousMatches.length} directories match (${ambiguousMatches.map((m) => `"${m}"`).join(', ')}).`,
+            error: `Phase ${normalized} is ambiguous: ${ambiguousMatches.length} directories match (${ambiguousMatches.map((m) => `"${planScanMod.printableName(m)}"`).join(', ')}).`,
             ambiguous_matches: ambiguousMatches,
             plans: [], waves: {}, incomplete: [], runnable: [], ready_plans: [], has_checkpoints: false,
         }, raw);
@@ -1023,7 +1018,7 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
     // warning). Restores the pre-#3183, tested behavior: only canonical
     // root/nested filenames are ever counted or scheduled by this command.
     const phaseScan = scanPhasePlans(phaseDir);
-    const planFiles = phaseScan.planFiles.filter(isCanonicalPlanFile).sort();
+    const planFiles = scheduledPlanFiles(phaseScan);
     const summaryFiles = phaseScan.summaryFiles;
     // describeNonCanonicalPlans is a NAMING-CONVENTION diagnostic, unrelated to
     // supersession — compare against allPlanFiles (every plan-shaped file the
@@ -1038,17 +1033,22 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
     // extractCanonicalPlanId, which only ever handled the root-canonical
     // `-PLAN.md`/`-SUMMARY.md` naming form.
     //
-    // #3345: the summary list is filtered through the SAME shared predicate
-    // scanPhasePlans filters its countable set with
-    // (plan-dependency-graph.cjs's isSummaryFileBlocked), so a SUMMARY declaring
+    // #3345/#7392: planCompletion owns the rule, so a SUMMARY declaring
     // `status: blocked` reads as NO completion record here — has_summary false,
     // the plan lands in `incomplete` — exactly matching the count side. Fail-open
     // on a SUMMARY with no status key / unreadable file (filename fallback);
     // `status: halted` stays summarized (#2830 designed stop). summaryFileByPlanId
     // below still indexes EVERY summary on disk because the halted lookup is a
     // file resolution for reading status, not a completion pairing.
-    const countableSummaryFiles = summaryFiles.filter((f) => !isSummaryFileBlocked(node_path_1.default.join(phaseDir, f)));
-    const unsummarizedPlanFiles = new Set(findUnsummarizedPlans(planFiles, countableSummaryFiles));
+    //
+    // Paired over every live plan, the set `phase complete` gates on, so `completion` also sees a loosely
+    // named plan (a bare `PLAN.md` beside no canonical one) that this index does not schedule.
+    const { incompletePlans } = planScanMod.planCompletion(phaseDir, phaseScan.planFiles, summaryFiles);
+    const unsummarizedPlanFiles = new Set(incompletePlans);
+    // Left out when the nested `plans/` directory cannot be listed: the plan set is not known.
+    const completion = phaseScan.scope !== SCOPE.COMPLETE
+        ? undefined
+        : phaseScan.planFiles.length === 0 ? 'no_plans' : incompletePlans.length > 0 ? 'incomplete' : 'complete';
     // #2830: reverse lookup from a completed plan's id (exact or canonical) to
     // the actual summary filename, so a plan's own SUMMARY frontmatter can be
     // read for its `status`. Shared builder (also used by phase-locator.cts's
@@ -1099,7 +1099,7 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
         const lower = normalizeDependencyToken(p.id);
         const existing = seenLower.get(lower);
         if (existing !== undefined) {
-            error(`depends_on index collision in phase ${normalized}: plan IDs '${existing}' and '${p.id}' are identical when case-folded. Rename one file to avoid ambiguous dependency resolution.`);
+            error(`depends_on index collision in phase ${normalized}: plan IDs '${planScanMod.printableName(existing)}' and '${planScanMod.printableName(p.id)}' are identical when case-folded. Rename one file to avoid ambiguous dependency resolution.`);
             return;
         }
         seenLower.set(lower, p.id);
@@ -1115,10 +1115,17 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
     // the recovered SDK-lineage algorithm.
     const shortFormToId = buildShortFormToId(rawPlans);
     const { level, visited, order, unresolved } = computeDependencyLevels(rawPlans, planMap, canonicalToId, shortFormToId);
+    // #7392: with no live plan open the order of the plans no longer matters, so a cycle in a finished
+    // phase is reported as a warning. `phase complete` accepts such a phase, and `next` passes it.
+    let cycleWarning = null;
     if (visited < rawPlans.length) {
         const cycleNodes = rawPlans.filter((p) => !level.has(p.id)).map((p) => p.id);
-        error(`depends_on cycle detected in phase ${normalized} — cycle involves: ${cycleNodes.join(', ')}`);
-        return;
+        const cycle = `depends_on cycle detected in phase ${normalized} — cycle involves: ${cycleNodes.map(planScanMod.printableName).join(', ')}`;
+        if (completion !== 'complete') {
+            error(cycle);
+            return;
+        }
+        cycleWarning = cycle;
     }
     // #2830: single shared halt-propagation pass, reusing the SAME id
     // resolution (planMap/canonicalToId) AND the SAME topological order
@@ -1165,7 +1172,8 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
         if (!rawPlan.autonomous) {
             hasCheckpoints = true;
         }
-        const blockedByIds = blockedBy.get(rawPlan.id) ?? [];
+        // #7392: a cycle reported as a warning halts nothing, so it blocks no plan.
+        const blockedByIds = cycleWarning === null ? blockedBy.get(rawPlan.id) ?? [] : [];
         // #4628: readiness fails closed — every resolved dependency must have
         // completion evidence (has_summary), and a depends_on edge that never
         // resolved (#3427 — a dropped edge) carries no evidence to check. A
@@ -1264,9 +1272,11 @@ function cmdPhasePlanIndex(ctx, phase, raw) {
         runnable,
         ready_plans: readyPlans,
         has_checkpoints: hasCheckpoints,
+        ...(completion === undefined ? {} : { completion, open_plans: incompletePlans.map(planScanMod.printableName) }),
     };
-    if (planNamingWarning)
-        result['warning'] = planNamingWarning;
+    const warning = [planNamingWarning, cycleWarning].filter(Boolean).join(' ');
+    if (warning)
+        result['warning'] = warning;
     if (warnings.length > 0)
         result['warnings'] = warnings;
     output(result, raw);
@@ -1371,40 +1381,237 @@ function spliceRoadmapBlock(rawContent, atOffset, block) {
     const tail = after === '' || /^\r?\n/.test(after) ? '' : eol;
     return before + lead + body + tail + after;
 }
-/** Segment-wise numeric order of two folded phase ids; a non-numeric segment never orders after. */
-function comparePhaseIds(a, b) {
-    const x = a.split('.').map(Number);
-    const y = b.split('.').map(Number);
-    for (let n = 0; n < Math.max(x.length, y.length); n++) {
-        const d = (x[n] ?? -1) - (y[n] ?? -1);
-        if (Number.isNaN(d))
-            return -1;
-        if (d)
-            return d;
-    }
-    return 0;
+/**
+ * Whether phase id `a` orders after `b`, by the phase-id owner's comparator (`comparePhaseNum`: `3-01` < `4-01`,
+ * `3` < `3A` < `4`, `1` < `1.1`). An id that does not start with a number (`P3`, `AUTH`) never orders after.
+ */
+function phaseIdAfter(a, b) {
+    return /^\d/.test(a) && /^\d/.test(b) && comparePhaseNum(a, b) > 0;
 }
 const spliceAfter = (raw, at, eol, line) => `${raw.slice(0, at)}${eol}${line}${raw.slice(at)}`;
+/** How the Progress table in `text` spells its phase ids: `01` when its first row is zero-padded, else the folded id. */
+function progressRowSpelling(text, id, convention) {
+    const headerAt = text.search(/^[ \t]*\|[^\n]*\bPlans\b/im);
+    // The first phase row under the header, read through the Progress owner's cell grammar (`3.`, `3:`, `Phase 3:`).
+    const firstRowId = headerAt === -1 ? undefined
+        : text.slice(headerAt).split('\n').slice(2).map((line) => (0, roadmap_progress_cjs_1.progressRowPhaseId)(line, { convention })).find((rowId) => rowId !== null);
+    return firstRowId != null && /^0\d/.test(firstRowId) ? id : foldPhaseId(id);
+}
+/** The raw (unstripped) cell widths of one table line, split at unescaped pipes; `null` for a line without both edge pipes. */
+function rawCellWidths(line) {
+    const body = line.replace(/\r$/, '').trim();
+    if (!body.startsWith('|') || !body.endsWith('|') || body.length < 2)
+        return null;
+    return body.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.length);
+}
+/** Whether every line of `tableLines` (header, delimiter row, data rows) has the header's raw cell widths: the table is column-aligned. */
+function isColumnAlignedTable(tableLines) {
+    const widths = rawCellWidths(tableLines[0] ?? '');
+    if (widths === null)
+        return false;
+    return tableLines.every((line) => {
+        const w = rawCellWidths(line);
+        return w !== null && w.length === widths.length && w.every((n, i) => n === widths[i]);
+    });
+}
+/**
+ * `row` padded to the cell widths of a column-aligned table, or `null` to leave it as written. `tableLines` is the
+ * header, the delimiter row and every data row before `row`; the table is aligned only when each of them has the
+ * header's cell widths. A cell wider than its column widens that column: every line of the table is re-padded to the
+ * wider width (delimiter row dashes and `:` alignment marks included), so the table stays one aligned block.
+ */
+function padRowToAlignedTable(tableLines, row, indent) {
+    const widths = rawCellWidths(tableLines[0] ?? '');
+    if (widths === null || tableLines.length < 3)
+        return null;
+    if (!isColumnAlignedTable(tableLines))
+        return null;
+    const cr = row.endsWith('\r') ? '\r' : '';
+    const splitCells = (line) => line.replace(/\r$/, '').trim().slice(1, -1).split(/(?<!\\)\|/);
+    const cells = splitCells(row);
+    if (cells.length !== widths.length)
+        return null;
+    // A column is as wide as its widest trimmed cell plus one space either side (the delimiter row has no text to fit).
+    const target = widths.map((w, i) => Math.max(w, ...[...tableLines.slice(0, 1), ...tableLines.slice(2), row].map((line) => (splitCells(line)[i] ?? '').trim().length + 2)));
+    const widened = target.some((w, i) => w !== widths[i]);
+    const delimiterCell = (cell, width) => {
+        const left = cell.startsWith(':') ? ':' : '';
+        const right = cell.length > 1 && cell.endsWith(':') ? ':' : '';
+        return `${left}${'-'.repeat(width - left.length - right.length)}${right}`;
+    };
+    const repad = (line, isDelimiter) => {
+        const lead = /^[ \t]*/.exec(line)?.[0] ?? '';
+        const tail = line.endsWith('\r') ? '\r' : '';
+        const out = splitCells(line).map((cell, i) => (isDelimiter ? delimiterCell(cell.trim(), target[i]) : ` ${cell.trim().padEnd(target[i] - 2)} `));
+        return `${lead}|${out.join('|')}|${tail}`;
+    };
+    const padded = `${indent}${repad(row, false).trimStart()}`.replace(/\r?$/, cr);
+    return { table: widened ? tableLines.map((line, i) => repad(line, i === 1)) : tableLines, row: padded };
+}
+/**
+ * Append one phase row to the Progress table in `scoped` and move it before the first later phase so the table keeps
+ * phase order. The row writer `phase add`/`add-batch`/`insert` (#6506) and `phase complete` (#6643) share; `null` when
+ * `scoped` has no editable phase table (none or malformed, or milestone-grouped with no `milestone` to name), with
+ * the bytes left to the caller. A milestone-grouped table takes the row only with `Phase` first and the milestone
+ * known; the row is ordered among that milestone's own rows.
+ */
+function insertProgressRowInOrder(scoped, id, cell, convention, milestone = null) {
+    const header = findPhaseTableHeader(scoped);
+    if (header === -1)
+        return null;
+    // A grouped table carries a `Milestone` column in its own header line; a later table's header is not that.
+    const headerLine = scoped.slice(header).split('\n', 1)[0];
+    const columns = (0, markdown_table_cjs_2.splitTableRow)(headerLine.trim()).map((c) => c.trim());
+    const grouped = /\bMilestone\b/i.test(headerLine);
+    const milestoneAt = columns.indexOf('Milestone');
+    const want = (0, roadmap_progress_cjs_1.normalizeMilestoneToken)(milestone);
+    // The row readers find a row's id in its first cell, so a grouped table that leads with another column is left alone.
+    if (grouped && (milestoneAt === -1 || want === '' || columns[0] !== 'Phase'))
+        return null;
+    const sameMilestone = (line) => !grouped || (0, roadmap_progress_cjs_1.milestoneCellRelation)((0, markdown_table_cjs_2.splitTableRow)(line.trim())[milestoneAt], String(milestone)) === 'this';
+    // Spelled the way an existing row of the milestone spells it, when the percent reader matches that spelling to the
+    // current milestone; else as the reader reads the current milestone.
+    const spelledMilestone = grouped
+        ? scoped.slice(header).split('\n').slice(2).filter((l) => l.trim().startsWith('|'))
+            .map((l) => (0, markdown_table_cjs_2.splitTableRow)(l.trim())[milestoneAt]?.trim() ?? '').find((s) => (0, roadmap_progress_cjs_1.normalizeMilestoneToken)(s) === want) ?? String(milestone)
+        : '';
+    const r = (0, markdown_table_cjs_2.insertTableRow)(scoped, (col) => (col === 'Milestone' && grouped ? spelledMilestone : cell[col]));
+    if (!r.ok)
+        return null;
+    const lines = r.value.split('\n');
+    const first = lines.findIndex((l) => l.trim().startsWith('|'));
+    let last = first;
+    while (last + 1 < lines.length && lines[last + 1].trim().startsWith('|'))
+        last++;
+    let later = lines.findIndex((l, i) => {
+        if (i < first + 2 || i >= last || !sameMilestone(l))
+            return false;
+        // The Progress owner's cell grammar, so a `Phase 31:` or `Phase 3.1:` row is ordered like `31.` / `3.1.`.
+        const rowId = (0, roadmap_progress_cjs_1.progressRowPhaseId)(l, { convention });
+        return rowId !== null && phaseIdAfter(rowId, id);
+    });
+    if (later === -1 && grouped) {
+        // No later phase of this milestone: the row follows the milestone's last row, when another milestone's rows come after it.
+        const lastOwn = lines.reduce((at, l, i) => (i >= first + 2 && i < last && sameMilestone(l) ? i : at), -1);
+        if (lastOwn !== -1 && lastOwn + 1 < last)
+            later = lastOwn + 1;
+    }
+    // The new row takes the indentation of the row directly above its final position (the row before the first later
+    // phase, else the row it follows at the end), padded or not, so an indented table stays one block.
+    const indent = /^[ \t]*/.exec(lines[(later !== -1 ? later : last) - 1])?.[0] ?? '';
+    const padded = padRowToAlignedTable(lines.slice(first, last), lines[last], indent);
+    if (padded !== null)
+        lines.splice(first, last - first + 1, ...padded.table, padded.row);
+    else
+        lines[last] = `${indent}${lines[last]}`;
+    if (later !== -1)
+        lines.splice(later, 0, ...lines.splice(last, 1));
+    return lines.join('\n');
+}
+/** #6643: which digit-led custom ids (`2FA`) the Progress readers of this project read (`customPhaseIdTest`). */
+function projectCustomIdTest(roadmap, ctx) {
+    let phaseNaming = null;
+    try {
+        phaseNaming = loadConfig(ctx).phase_naming;
+    }
+    catch { /* unreadable config: declared ids only */ }
+    return (0, roadmap_progress_cjs_1.customPhaseIdTest)(roadmap, phaseNaming);
+}
+/**
+ * #6643: the milestone a phase of the current window belongs to (the readers' `getMilestoneInfo`), for the `Milestone`
+ * cell of a new Progress row; null unless ROADMAP.md has that milestone's own section, so none is guessed.
+ */
+function currentMilestoneName(raw, ctx) {
+    if (!currentMilestoneRawRanges(raw, ctx))
+        return null;
+    return getMilestoneInfo(ctx).value?.version ?? null;
+}
+/** #6643: with no Progress section a writer takes the first phase table of `text`; one inside an HTML comment or a closed code fence is never written. */
+function writesHiddenTable(text) {
+    // #7265: without a Progress section the writers are handed `text` whole, so their own choice is asked: beside an
+    // example it binds only a table outside comments. Else the header is looked for on the view, not in an example.
+    if ((0, roadmap_progress_cjs_1.findProgressSection)(text) !== null || phaseTableFor(text)?.around !== undefined)
+        return false;
+    return (0, markdown_table_cjs_2.hiddenLineStarts)(text).has(findPhaseTableHeader((0, markdown_table_cjs_2.blankFencedCode)(text)));
+}
+function recordProgressTableEntry(raw, ctx, id, description) {
+    const untouched = { content: raw, progress: 'not updated', order: 'not updated' };
+    const archived = roadmapParserMod.maskArchivedDetails(raw, ctx);
+    if (archived.ambiguous)
+        return untouched;
+    // #6643: another milestone's own table is never given the row.
+    const target = roadmapParserMod.progressWriteRange(raw, archived, ctx, currentMilestoneName(raw, ctx));
+    if (target === null)
+        return untouched;
+    const active = target ?? archived.activeRange;
+    if (writesHiddenTable(archived.visible))
+        return untouched;
+    const inserted = foldPhaseId(id);
+    let wrote = false;
+    // The new id is spelled the way the table that is written already spells its phases (`1` or `01`); without a header, as folded.
+    const convention = resolvePhaseIdConvention(ctx);
+    let spelled = inserted;
+    const edited = editProgressTableSlice(archived.visible, (scoped) => {
+        spelled = progressRowSpelling(scoped, id, convention);
+        const cell = { Phase: `${spelled}. ${description}`, 'Plans Complete': '0/0', Status: 'Not started' };
+        const written = insertProgressRowInOrder(scoped, id, cell, convention, currentMilestoneName(raw, ctx));
+        if (written === null)
+            return scoped;
+        wrote = true;
+        return written;
+    }, active);
+    if (!wrote)
+        return untouched;
+    let orderWrote = false;
+    // `[^\n]*` keeps the match linear; the trailing whitespace (and a CR) is split off afterwards.
+    const orderLine = /^([ \t]*Phases execute in numeric order:[ \t]*)(\d[^\n]*)$/m;
+    const visible = (0, roadmap_progress_cjs_1.editRoadmapProgress)(edited, (section) => section.replace(orderLine, (line, lead, tail) => {
+        const ids = tail.trimEnd();
+        const tokens = ids.split(/[ \t]*→[ \t]*/);
+        if (tokens.some((t) => !/^\d+(?:\.\d+)*$/.test(t)) || tokens.some((t) => foldPhaseId(t) === inserted))
+            return line;
+        const at = tokens.findIndex((t) => phaseIdAfter(t, inserted));
+        tokens.splice(at === -1 ? tokens.length : at, 0, spelled);
+        orderWrote = true;
+        return `${lead}${tokens.join(' → ')}${tail.slice(ids.length)}`;
+    }), { active });
+    const restored = archived.restore(visible);
+    return restored === null ? untouched : { content: restored, progress: 'updated', order: orderWrote ? 'updated' : 'not updated' };
+}
 /**
  * #5221: give a tool-created phase a ROADMAP record, so ship's fail-closed gate can read it.
  * Writes `- [ ] **Phase N: desc**` after the active milestone's checklist (for an insert: after
  * phase `after`'s own entries, else before the first later entry); with no checklist, a `N. desc | Not started` progress-table row;
  * with neither, nothing. Entries inside an open <details> (shipped blocks) are not the checklist.
+ * #6506: `phase add`, `add-batch` and `insert` (`withProgress`) also write the Progress table row and the execution-order
+ * line beside a checklist entry, and report each outcome.
  */
-function recordNewPhase(raw, ctx, id, description, after, label) {
-    const cwd = ctx.projectRoot;
-    const start = activeScopeStart(raw, cwd);
+function recordNewPhase(raw, ctx, id, description, after, label, withProgress = false) {
+    const recorded = recordNewPhaseEntry(raw, ctx, id, description, after, label);
+    if (!withProgress)
+        return recorded;
+    if (recorded.entry === 'progress_table')
+        return { ...recorded, progress_table: 'updated', execution_order: 'not updated' };
+    if (recorded.entry === 'none' || label !== undefined)
+        return { ...recorded, progress_table: 'not updated', execution_order: 'not updated' };
+    const written = recordProgressTableEntry(recorded.content, ctx, String(id), description);
+    return { ...recorded, content: written.content, progress_table: written.progress, execution_order: written.order };
+}
+function recordNewPhaseEntry(raw, ctx, id, description, after, label) {
+    const start = activeScopeStart(raw, ctx);
     // End at the active milestone's section so a later planned milestone's checklist is never the target.
-    const end = currentMilestoneRawRanges(raw, cwd)?.primary.end;
+    const end = currentMilestoneRawRanges(raw, ctx)?.primary.end;
     const scope = raw.slice(start, end !== undefined && end > start ? end : undefined);
     let custom = false;
     try {
         custom = loadConfig(ctx).phase_naming === 'custom';
     }
     catch { /* unreadable config: numeric ids only */ }
-    const entrySrc = checklistEntrySrc(resolvePhaseIdConvention(cwd), false, custom);
+    const entrySrc = checklistEntrySrc(resolvePhaseIdConvention(ctx), false, custom);
     const entryRe = new RegExp(`^[ \\t]*${entrySrc}[^\\r\\n]*`, 'gim');
-    const bullets = [...scope.matchAll(entryRe)].filter((m) => !insideOpenDetails(scope, m.index));
+    // #7265: found on the view (same offsets), so an entry in a fenced example is not the checklist.
+    const visible = (0, markdown_table_cjs_2.blankFencedCode)(raw).slice(start, start + scope.length);
+    const bullets = [...visible.matchAll(entryRe)].filter((m) => !insideOpenDetails(scope, m.index));
     const eol = raw.includes('\r\n') ? '\r\n' : '\n';
     // A bracket writer records its entry in the bracket spelling it used for the heading (`[CK.02] 02`).
     const entry = `- [ ] **${label ?? `Phase ${id}`}: ${description}**`;
@@ -1414,7 +1621,7 @@ function recordNewPhase(raw, ctx, id, description, after, label) {
         const anchor = foldPhaseId(after);
         const own = bullets.filter((m) => foldPhaseId(m[1]) === anchor || foldPhaseId(m[1]).startsWith(`${anchor}.`)).at(-1);
         // Anchor phase has no entry: go before the first numerically later entry, so the checklist stays ordered.
-        const later = own ? undefined : bullets.find((m) => comparePhaseIds(foldPhaseId(m[1]), anchor) > 0);
+        const later = own ? undefined : bullets.find((m) => phaseIdAfter(m[1], anchor));
         if (later) {
             const at = start + later.index;
             return { content: `${raw.slice(0, at)}${entry}${eol}${raw.slice(at)}`, entry: kind };
@@ -1426,7 +1633,7 @@ function recordNewPhase(raw, ctx, id, description, after, label) {
     if (last)
         return { content: spliceAfter(raw, start + last.index + last[0].length, eol, entry), entry: kind };
     let wrote = false;
-    const archived = roadmapParserMod.maskArchivedDetails(raw, cwd);
+    const archived = roadmapParserMod.maskArchivedDetails(raw, ctx);
     const edited = editProgressTableSlice(archived.visible, (scoped) => {
         if (findPhaseTableHeader(scoped) === -1)
             return scoped;
@@ -1459,8 +1666,7 @@ function recordNewPhase(raw, ctx, id, description, after, label) {
  * pre-existing non-bracket caller passes nothing and compiles byte-identically.
  */
 function phaseEntryInsertOffset(rawContent, ctx, phaseIdConvention) {
-    const cwd = ctx.projectRoot;
-    const ranges = currentMilestoneRawRanges(rawContent, cwd, phaseIdConvention);
+    const ranges = currentMilestoneRawRanges(rawContent, ctx, phaseIdConvention);
     if (!ranges) {
         const legacy = rawContent.lastIndexOf('\n---');
         return legacy > 0 ? legacy : rawContent.length;
@@ -1495,10 +1701,9 @@ function phaseEntryInsertOffset(rawContent, ctx, phaseIdConvention) {
  * into a crash).
  */
 function assertDescriptionPreservesMilestoneScope(ctx, description, command) {
-    const cwd = ctx.projectRoot;
     let convention = null;
     try {
-        convention = resolvePhaseIdConvention(cwd);
+        convention = resolvePhaseIdConvention(ctx);
     }
     catch { /* unresolvable convention → treat as not-configured (base behaviour) */ }
     const offending = findMilestoneScopeHeadingLines(description, convention);
@@ -1564,8 +1769,12 @@ function bracketDirSlug(dirName, id) {
     return dirName.startsWith(prefix) ? dirName.slice(prefix.length) : null;
 }
 function bracketIdsInContext(phasesDir, context) {
+    return bracketIdsAmong(readSubdirectories(phasesDir, true), context);
+}
+/** The names among `names` that are canonical bracket ids of the context's milestone. */
+function bracketIdsAmong(names, context) {
     const found = [];
-    for (const dir of readSubdirectories(phasesDir, true)) {
+    for (const dir of names) {
         try {
             const id = parsePhaseId(dir);
             if (id.project !== context.project || id.milestone !== context.milestone)
@@ -1693,7 +1902,7 @@ function collectSiblingWorktreePhaseNums(ctx, used, bracketContext) {
     // call every allocator makes before reaching this horizon; the per-sibling
     // try/catch below still keeps any resolution failure fail-open.
     const ws = process.env['GSD_WORKSTREAM'] ?? null;
-    const siblingPlanningDir = (wt) => planningDir(wt, ws);
+    const siblingPlanningDir = (wt) => planningWorkspace.planningDirFrom(wt, ws);
     for (const line of porcelain.split('\n')) {
         if (!line.startsWith('worktree '))
             continue;
@@ -1712,13 +1921,13 @@ function collectSiblingWorktreePhaseNums(ctx, used, bracketContext) {
                 // Resolved without `bracketWriteContext`, whose `error()` writes to
                 // stderr before throwing: a sibling with no project code or no
                 // resolvable milestone simply contributes nothing.
-                const siblingCtx = (0, project_context_cjs_1.contextForRoot)(wt);
+                const siblingCtx = (0, project_context_cjs_1.resolveProjectContext)(wt, { explicit: wt });
                 const siblingProject = loadConfig(siblingCtx)['project_code'];
                 const siblingVersion = getMilestoneInfo(siblingCtx).value?.version ?? '';
                 if (typeof siblingProject === 'string'
                     && siblingProject.trim() === bracketContext.project
                     && milestoneToken(siblingVersion) === bracketContext.milestone) {
-                    addBracketRoadmapPhaseNumbers(extractCurrentMilestone(content, wt), used, bracketContext);
+                    addBracketRoadmapPhaseNumbers(extractCurrentMilestone(content, (0, project_context_cjs_1.resolveProjectContext)(wt, { explicit: wt })), used, bracketContext);
                 }
                 continue;
             }
@@ -1748,9 +1957,8 @@ function nextPhaseNum(max) {
 }
 /** Phase numbers already taken: the current milestone's text, phase directories, sibling worktrees (#1229, #3849, #5528). */
 function collectUsedPhaseNums(ctx, content) {
-    const cwd = ctx.projectRoot;
     const used = new Set(roadmapDeclaredPhaseNums(content));
-    collectPhaseDirNums(node_path_1.default.join(planningDir(cwd), 'phases'), used);
+    collectPhaseDirNums(node_path_1.default.join(planningDir(ctx), 'phases'), used);
     collectSiblingWorktreePhaseNums(ctx, used);
     return used;
 }
@@ -1782,7 +1990,7 @@ function bracketDirNameOrRefuse(id, slug, description) {
  * planning phases directory either. A pre-pass supplies simulated occupancy
  * after deletion and earlier renames; the rename loop checks the live disk.
  */
-function assertPhaseDirectoryDestinationSafe(phasesDir, dirName, operation, occupiedNames) {
+function assertPhaseDirectoryDestinationSafe(phasesDir, dirName, operation, occupiedNames, refuse = error) {
     const destination = node_path_1.default.join(phasesDir, dirName);
     let stat = null;
     try {
@@ -1791,20 +1999,20 @@ function assertPhaseDirectoryDestinationSafe(phasesDir, dirName, operation, occu
     catch (e) {
         const code = e.code;
         if (code !== 'ENOENT') {
-            error(`Cannot ${operation} phase directory "${dirName}": unable to inspect the destination (${code ?? 'unknown error'})`);
+            refuse(`Cannot ${operation} phase directory "${dirName}": unable to inspect the destination (${code ?? 'unknown error'})`);
         }
     }
     if (stat?.isSymbolicLink()) {
-        error(`Cannot ${operation} phase directory "${dirName}": the destination is a symbolic link`);
+        refuse(`Cannot ${operation} phase directory "${dirName}": the destination is a symbolic link`);
     }
     const destinationOccupied = occupiedNames
         ? occupiedNames.has(dirName) || (stat !== null && !stat.isDirectory())
         : stat !== null;
     if (operation === 'renumber into' && destinationOccupied) {
-        error(`Cannot ${operation} phase directory "${dirName}": the destination already exists`);
+        refuse(`Cannot ${operation} phase directory "${dirName}": the destination already exists`);
     }
     if ((0, security_cjs_1.tryWithinRoot)(destination, phasesDir, security_cjs_1.PathAcceptance.AbsoluteInsideRoot) === null) {
-        error(`Cannot ${operation} phase directory "${dirName}": the destination resolves outside the planning phases directory`);
+        refuse(`Cannot ${operation} phase directory "${dirName}": the destination resolves outside the planning phases directory`);
     }
 }
 /**
@@ -1839,8 +2047,7 @@ function assertBracketGeneratedIdentity(command, config, customId) {
  * Read-only readers keep calling `extractCurrentMilestone` and keep degrading.
  */
 function currentMilestoneWindowOrRefuse(rawContent, ctx, command) {
-    const cwd = ctx.projectRoot;
-    const { value, unresolvedMilestone, shippedMilestone } = extractCurrentMilestoneScoped(rawContent, cwd);
+    const { value, unresolvedMilestone, shippedMilestone } = extractCurrentMilestoneScoped(rawContent, ctx);
     if (shippedMilestone) {
         error(`${command}: STATE.md names milestone ${echoStateMilestone(shippedMilestone)}, which ROADMAP.md marks as already shipped, `
             + 'so the current milestone window is a closed one. Refusing to number the phase or link its dependencies '
@@ -1869,8 +2076,7 @@ function currentMilestoneWindowOrRefuse(rawContent, ctx, command) {
  * write, naming both lines. Read-side window selection is unchanged.
  */
 function assertBracketAddWindowLocated(rawContent, ctx, context, command) {
-    const cwd = ctx.projectRoot;
-    const ranges = currentMilestoneRawRanges(rawContent, cwd, 'bracket');
+    const ranges = currentMilestoneRawRanges(rawContent, ctx, 'bracket');
     if (!ranges)
         return;
     const lineAt = (offset) => {
@@ -1910,7 +2116,7 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
         error('description required for phase add');
     }
     assertDescriptionPreservesMilestoneScope(ctx, description, 'phase add');
-    const convention = resolvePhaseIdConvention(cwd);
+    const convention = resolvePhaseIdConvention(ctx);
     // The naming projection reads config silently, so a corrupt project config is
     // reported as `config_parse_failed` before the loader's own diagnostics run.
     const naming = phaseDirectoryOptions(ctx, undefined, '');
@@ -1920,7 +2126,7 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
             error(usage, naming.configError ? ERROR_REASON.CONFIG_PARSE_FAILED : ERROR_REASON.PHASE_NAMING_NOT_CUSTOM);
     }
     const config = loadConfig(ctx);
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
+    const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
     if (!node_fs_1.default.existsSync(roadmapPath)) {
         error('ROADMAP.md not found');
     }
@@ -1928,7 +2134,7 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
     if (convention === 'bracket')
         assertBracketGeneratedIdentity('phase add', config, customId);
     const bracketContext = convention === 'bracket' ? bracketWriteContext(ctx, config) : null;
-    const { newPhaseId, dirName, roadmapEntry } = withPlanningLock(cwd, () => {
+    const { newPhaseId, dirName, roadmapEntry, progressTable, executionOrder } = withPlanningLock(ctx, () => {
         const rawContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
         const content = currentMilestoneWindowOrRefuse(rawContent, ctx, 'phase add');
         if (bracketContext)
@@ -1936,7 +2142,7 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
         let _newPhaseId;
         let _dirName = '';
         if (bracketContext) {
-            const phasesOnDisk = node_path_1.default.join(planningDir(cwd), 'phases');
+            const phasesOnDisk = node_path_1.default.join(planningDir(ctx), 'phases');
             const usedPhaseNums = collectBracketPhaseNumbers(content, phasesOnDisk, bracketContext);
             collectSiblingWorktreePhaseNums(ctx, usedPhaseNums, bracketContext);
             _newPhaseId = nextPhaseNum(maxPhaseNum(usedPhaseNums));
@@ -1957,7 +2163,7 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
             _newPhaseId = nextPhaseNum(maxPhaseNum(usedPhaseNums));
         }
         if (bracketContext) {
-            const dirPath = node_path_1.default.join(planningDir(cwd), 'phases', _dirName);
+            const dirPath = node_path_1.default.join(planningDir(ctx), 'phases', _dirName);
             assertPhaseDirectoryDestinationSafe(node_path_1.default.dirname(dirPath), _dirName, 'create');
             (0, shell_command_projection_cjs_1.platformEnsureDir)(dirPath);
             (0, shell_command_projection_cjs_1.platformWriteSync)(node_path_1.default.join(dirPath, '.gitkeep'), '');
@@ -1984,9 +2190,9 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
                 `\n### Phase ${_newPhaseId}: ${description}\n\n**Goal:** [To be planned]\n**Requirements**: TBD${dependsOn}\n**Plans:** 0 plans\n\nPlans:\n- [ ] TBD (run ${(0, runtime_slash_cjs_1.formatGsdSlash)('plan-phase', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} ${_newPhaseId} to break down)\n`;
         }
         const insertAt = phaseEntryInsertOffset(rawContent, ctx, convention);
-        const recorded = recordNewPhase(spliceRoadmapBlock(rawContent, insertAt, phaseEntry), ctx, _newPhaseId, description, undefined, bracketContext && typeof _newPhaseId === 'number' ? renderPhaseId(bracketPhaseId(bracketContext, _newPhaseId)) : undefined);
+        const recorded = recordNewPhase(spliceRoadmapBlock(rawContent, insertAt, phaseEntry), ctx, _newPhaseId, description, undefined, bracketContext && typeof _newPhaseId === 'number' ? renderPhaseId(bracketPhaseId(bracketContext, _newPhaseId)) : undefined, true);
         (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, recorded.content, { verbatim: true });
-        return { newPhaseId: _newPhaseId, dirName: _dirName, roadmapEntry: recorded.entry };
+        return { newPhaseId: _newPhaseId, dirName: _dirName, roadmapEntry: recorded.entry, progressTable: recorded.progress_table, executionOrder: recorded.execution_order };
     });
     const titleWarning = describeGoalShapedTitle(description);
     const result = {
@@ -1994,9 +2200,11 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
         padded: typeof newPhaseId === 'number' ? String(newPhaseId).padStart(2, '0') : String(newPhaseId),
         name: description,
         slug,
-        directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(cwd)), 'phases', dirName)),
+        directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(ctx)), 'phases', dirName)),
         naming_mode: naming.phaseNaming,
         roadmap_entry: roadmapEntry,
+        // #6506: whether the Progress table row and execution-order line were written beside the checklist entry.
+        ...(progressTable ? { progress_table: progressTable, execution_order: executionOrder } : {}),
     };
     if (titleWarning)
         result['warning'] = titleWarning;
@@ -2014,6 +2222,18 @@ function cmdPhaseAdd(ctx, description, raw, customId) {
     // cannot throw, cannot change this command's exit code or output.
     publishStateContract(ctx);
 }
+/**
+ * #5186: `--id` is the single add's custom-phase flag, so in a batch it is a mistyped command,
+ * not a title. Refused by the naming policy before anything is written; a bracket project takes
+ * no custom id, so this returns and the flag is judged like any other.
+ */
+function refusePhaseAddBatchId(ctx) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'refusePhaseAddBatchId');
+    if (resolvePhaseIdConvention(ctx) === 'bracket')
+        return;
+    const naming = phaseDirectoryOptions(ctx, undefined, '');
+    error(phaseLocatorMod.customPhaseNamingUsage(ctx, naming) ?? '--id is not supported by phase add-batch', naming.phaseNaming === 'custom' ? ERROR_REASON.USAGE : naming.configError ? ERROR_REASON.CONFIG_PARSE_FAILED : ERROR_REASON.PHASE_NAMING_NOT_CUSTOM);
+}
 function cmdPhaseAddBatch(ctx, descriptions, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseAddBatch');
     const cwd = ctx.projectRoot;
@@ -2027,26 +2247,26 @@ function cmdPhaseAddBatch(ctx, descriptions, raw) {
         assertDescriptionPreservesMilestoneScope(ctx, description, 'phase add-batch');
     }
     const config = loadConfig(ctx);
-    const convention = resolvePhaseIdConvention(cwd);
+    const convention = resolvePhaseIdConvention(ctx);
     const naming = phaseDirectoryOptions(ctx, undefined, '');
-    if (descriptions.includes('--id') && convention !== 'bracket') {
-        error(phaseLocatorMod.customPhaseNamingUsage(ctx, naming) ?? '--id is not supported by phase add-batch', naming.phaseNaming === 'custom' ? ERROR_REASON.USAGE : naming.configError ? ERROR_REASON.CONFIG_PARSE_FAILED : ERROR_REASON.PHASE_NAMING_NOT_CUSTOM);
-    }
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #6088: a check on the description values, not a flag read from argv
+    if (descriptions.includes('--id'))
+        refusePhaseAddBatchId(ctx);
+    const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
     if (!node_fs_1.default.existsSync(roadmapPath)) {
         error('ROADMAP.md not found');
     }
     if (convention === 'bracket')
         assertBracketGeneratedIdentity('phase add-batch', config);
     const bracketContext = convention === 'bracket' ? bracketWriteContext(ctx, config) : null;
-    const results = withPlanningLock(cwd, () => {
+    const results = withPlanningLock(ctx, () => {
         let rawContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
         const content = currentMilestoneWindowOrRefuse(rawContent, ctx, 'phase add-batch');
         if (bracketContext)
             assertBracketAddWindowLocated(rawContent, ctx, bracketContext, 'phase add-batch');
         let maxPhase = 0;
         if (bracketContext) {
-            const used = collectBracketPhaseNumbers(content, node_path_1.default.join(planningDir(cwd), 'phases'), bracketContext);
+            const used = collectBracketPhaseNumbers(content, node_path_1.default.join(planningDir(ctx), 'phases'), bracketContext);
             collectSiblingWorktreePhaseNums(ctx, used, bracketContext);
             maxPhase = maxPhaseNum(used);
         }
@@ -2085,7 +2305,7 @@ function cmdPhaseAddBatch(ctx, descriptions, raw) {
         // Batch creation is all-or-nothing: validate every bracket destination
         // before the first directory or ROADMAP byte is written.
         if (bracketContext) {
-            const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+            const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
             for (const { dirName } of validated) {
                 assertPhaseDirectoryDestinationSafe(phasesDir, dirName, 'create');
             }
@@ -2102,7 +2322,7 @@ function cmdPhaseAddBatch(ctx, descriptions, raw) {
         const added = [];
         for (const { description, slug, newPhaseId, dirName } of validated) {
             if (bracketContext) {
-                const dirPath = node_path_1.default.join(planningDir(cwd), 'phases', dirName);
+                const dirPath = node_path_1.default.join(planningDir(ctx), 'phases', dirName);
                 (0, shell_command_projection_cjs_1.platformEnsureDir)(dirPath);
                 (0, shell_command_projection_cjs_1.platformWriteSync)(node_path_1.default.join(dirPath, '.gitkeep'), '');
             }
@@ -2111,7 +2331,7 @@ function cmdPhaseAddBatch(ctx, descriptions, raw) {
                 const id = bracketPhaseId(bracketContext, newPhaseId);
                 const declared = new Set();
                 // rawContent includes earlier batch items, which become prerequisites.
-                addBracketRoadmapPhaseNumbers(extractCurrentMilestone(rawContent, cwd), declared);
+                addBracketRoadmapPhaseNumbers(extractCurrentMilestone(rawContent, ctx), declared);
                 const dependsOn = dependsOnLine(newPhaseId, [...declared], (phase) => renderPhaseId(bracketPhaseId(bracketContext, phase)));
                 phaseEntry =
                     `\n### ${renderPhaseId(id)}: ${description}\n\n**Goal:** [To be planned]\n**Requirements**: TBD${dependsOn}\n**Plans:** 0 plans\n\nPlans:\n- [ ] TBD (run ${(0, runtime_slash_cjs_1.formatGsdSlash)('plan-phase', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} ${id.phase} to break down)\n`;
@@ -2122,15 +2342,16 @@ function cmdPhaseAddBatch(ctx, descriptions, raw) {
                     `\n### Phase ${newPhaseId}: ${description}\n\n**Goal:** [To be planned]\n**Requirements**: TBD${dependsOn}\n**Plans:** 0 plans\n\nPlans:\n- [ ] TBD (run ${(0, runtime_slash_cjs_1.formatGsdSlash)('plan-phase', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} ${newPhaseId} to break down)\n`;
             }
             const insertAt = phaseEntryInsertOffset(rawContent, ctx, convention);
-            const recorded = recordNewPhase(spliceRoadmapBlock(rawContent, insertAt, phaseEntry), ctx, newPhaseId, description, undefined, bracketContext && typeof newPhaseId === 'number' ? renderPhaseId(bracketPhaseId(bracketContext, newPhaseId)) : undefined);
+            const recorded = recordNewPhase(spliceRoadmapBlock(rawContent, insertAt, phaseEntry), ctx, newPhaseId, description, undefined, bracketContext && typeof newPhaseId === 'number' ? renderPhaseId(bracketPhaseId(bracketContext, newPhaseId)) : undefined, true);
             rawContent = recorded.content;
             added.push({
                 roadmap_entry: recorded.entry,
+                ...(recorded.progress_table ? { progress_table: recorded.progress_table, execution_order: recorded.execution_order } : {}),
                 phase_number: typeof newPhaseId === 'number' ? newPhaseId : String(newPhaseId),
                 padded: typeof newPhaseId === 'number' ? String(newPhaseId).padStart(2, '0') : String(newPhaseId),
                 name: description,
                 slug,
-                directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(cwd)), 'phases', dirName)),
+                directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(ctx)), 'phases', dirName)),
                 naming_mode: naming.phaseNaming,
             });
         }
@@ -2420,10 +2641,9 @@ function isPhaseTokenWithin(token, ancestor) {
  * only when STATE.md's `milestone:` is where that version came from.
  */
 function otherMilestonePhaseMessage(rawContent, foundAt, ctx, afterPhase) {
-    const cwd = ctx.projectRoot;
     let stateVersion = null;
     try {
-        const stateRaw = (0, shell_command_projection_cjs_1.platformReadSync)(node_path_1.default.join(planningDir(cwd), 'STATE.md'));
+        const stateRaw = (0, shell_command_projection_cjs_1.platformReadSync)(node_path_1.default.join(planningDir(ctx), 'STATE.md'));
         const scalar = stateRaw === null ? null : readStateMilestoneScalar(stateRaw);
         if (scalar !== null)
             stateVersion = classifyMilestoneScalar(scalar).version;
@@ -2449,15 +2669,15 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
         error('after-phase and description required for phase insert');
     }
     assertDescriptionPreservesMilestoneScope(ctx, description, 'phase insert');
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
+    const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
     if (!node_fs_1.default.existsSync(roadmapPath)) {
         error('ROADMAP.md not found');
     }
     const slug = generateSlugInternal(description) || '';
     const insertConfig = loadConfig(ctx);
-    const convention = resolvePhaseIdConvention(cwd);
+    const convention = resolvePhaseIdConvention(ctx);
     const bracketContext = convention === 'bracket' ? bracketWriteContext(ctx, insertConfig) : null;
-    const { decimalPhase, dirName, roadmapEntry } = withPlanningLock(cwd, () => {
+    const { decimalPhase, dirName, roadmapEntry, progressTable, executionOrder } = withPlanningLock(ctx, () => {
         const rawContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
         const content = currentMilestoneWindowOrRefuse(rawContent, ctx, 'phase insert');
         // #4304: canonicalize a bracket argument
@@ -2486,11 +2706,11 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
             error(`Cannot insert a nested sub-phase under phase ${normalizedAfter}: bracket phase ids support at most one decimal level. Use --sibling, or insert after the parent phase instead.`);
         }
         const afterPhaseEscaped = phaseMarkdownRegexSource(normalizedAfter);
-        const insertConvention = resolvePhaseIdConvention(cwd);
+        const insertConvention = resolvePhaseIdConvention(ctx);
         const headingIntro = phaseHeadingPrefixSrcFor(PHASE_HEADING_BASELINE.LABEL_ONLY, insertConvention);
         const targetPattern = buildPhaseHeadingRegex(afterPhaseEscaped, insertConvention);
         const bracketSectionRanges = bracketContext
-            ? currentMilestoneRawRanges(rawContent, cwd, 'bracket')
+            ? currentMilestoneRawRanges(rawContent, ctx, 'bracket')
             : null;
         const [targetPhase, targetSubphase] = normalizedAfter.split('.');
         const bracketTargetId = bracketContext
@@ -2539,7 +2759,7 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
             }
             error(`Phase ${afterPhase} not found in ROADMAP.md`);
         }
-        const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+        const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
         // #4304: reuse the SAME canonicalization computed above
         // (phaseToken on bracket, normalizePhaseName otherwise) rather than a
         // second, independent normalizePhaseName(afterPhase) call that would
@@ -2596,9 +2816,11 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
                     recordIdentity: phaseIdMod.customPhaseQuery(afterPhase, insertNaming) !== null,
                 }], insertNaming);
         }
-        const dirPath = node_path_1.default.join(planningDir(cwd), 'phases', _dirName);
+        const dirPath = node_path_1.default.join(planningDir(ctx), 'phases', _dirName);
         let updatedContent;
         let roadmapEntry;
+        let progressTable;
+        let executionOrder;
         if (isBulletStyle) {
             const boldBulletPattern = (0, phase_entry_grammar_cjs_1.phaseEntryRegExp)(`Phase\\s+${afterPhaseEscaped}${OPTIONAL_PHASE_TAG_SOURCE}:`, 'i', { bold: 'required' });
             const useBold = boldBulletPattern.test(liveCurrent);
@@ -2643,8 +2865,14 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
                 }
                 insertIdx = bulletLineEnd + m.index + m[0].length;
             }
-            updatedContent =
-                rawContent.slice(0, insertIdx) + bulletEntry + rawContent.slice(insertIdx);
+            const withBullet = rawContent.slice(0, insertIdx) + bulletEntry + rawContent.slice(insertIdx);
+            // #6643: the bullet is the checklist entry, so the Progress row and execution-order line follow it through the
+            // same owner the heading path uses (recordNewPhase's withProgress). The row does not depend on the bullet's
+            // boldness: state.json lists phases from the Progress table, so a non-bold bullet still gets its row when the table can take one.
+            const written = recordProgressTableEntry(withBullet, ctx, _decimalPhase, description);
+            updatedContent = written.content;
+            progressTable = written.progress;
+            executionOrder = written.order;
         }
         else {
             const headingId = bracketId ? renderPhaseId(bracketId) : `Phase ${_decimalPhase}`;
@@ -2722,7 +2950,7 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
                     }
                 }
             }
-            ({ content: updatedContent, entry: roadmapEntry } = recordNewPhase(rawContent.slice(0, insertIdx) + phaseEntry + rawContent.slice(insertIdx), ctx, _decimalPhase, description, afterPhase, bracketId ? renderPhaseId(bracketId) : undefined));
+            ({ content: updatedContent, entry: roadmapEntry, progress_table: progressTable, execution_order: executionOrder } = recordNewPhase(rawContent.slice(0, insertIdx) + phaseEntry + rawContent.slice(insertIdx), ctx, _decimalPhase, description, afterPhase, bracketId ? renderPhaseId(bracketId) : undefined, true));
         }
         // #4304: every validation above — the pre-flight heading
         // check, the header/bullet-line search, and computing `updatedContent`
@@ -2734,16 +2962,18 @@ function cmdPhaseInsert(ctx, afterPhase, description, raw, allocation = 'nested'
         }
         (0, shell_command_projection_cjs_1.platformEnsureDir)(dirPath);
         (0, shell_command_projection_cjs_1.platformWriteSync)(node_path_1.default.join(dirPath, '.gitkeep'), '');
-        (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, updatedContent, bracketContext ? { preserveFencedMarkdownStructure: true } : undefined);
-        return { decimalPhase: _decimalPhase, dirName: _dirName, roadmapEntry };
+        (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, updatedContent);
+        return { decimalPhase: _decimalPhase, dirName: _dirName, roadmapEntry, progressTable, executionOrder };
     });
     const result = {
         phase_number: decimalPhase,
         after_phase: afterPhase,
         name: description,
         slug,
-        directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(cwd)), 'phases', dirName)),
+        directory: toPosixPath(node_path_1.default.join(node_path_1.default.relative(cwd, planningDir(ctx)), 'phases', dirName)),
         roadmap_entry: roadmapEntry,
+        // #6506: whether the Progress table row and execution-order line were written beside the checklist entry.
+        ...(progressTable ? { progress_table: progressTable, execution_order: executionOrder } : {}),
     };
     output(result, raw, decimalPhase);
     // #3227: unconditional here because `platformWriteSync(roadmapPath, updatedContent)`
@@ -2781,7 +3011,30 @@ function selectDecimalRenames(dirs, baseInt, removedDecimal, context) {
             : null;
     })
         .filter((item) => item !== null && item.oldDecimal > removedDecimal)
-        .sort((a, b) => b.oldDecimal - a.oldDecimal);
+        // Ascending: each directory moves down one, onto the name the previous move (or the removed directory) vacated.
+        .sort((a, b) => a.oldDecimal - b.oldDecimal);
+}
+/** The directory name a decimal renumbering gives `item`. */
+const decimalRenameDirName = (item) => `${item.prefix}.${item.oldDecimal - 1}-${item.slug}`;
+/** The directory name an integer renumbering gives `item`. */
+const integerRenameDirName = (item) => `${String(item.oldInt - 1).padStart(2, '0')}${item.letter}${item.decimal !== null ? `.${item.decimal}` : ''}-${item.slug}`;
+/**
+ * Refuse a renumbering whose destinations collide, before the removal deletes or moves anything. `plan` runs in the
+ * order the renamers run it: each move vacates its source and claims its destination, and the removed directory is
+ * already gone. A destination taken by anything else, a directory or a stray file, or claimed twice, refuses.
+ */
+function assertRenamesCollisionFree(phasesDir, dirs, removedDir, plan) {
+    const present = new Set(dirs.filter((dir) => dir !== removedDir));
+    for (const { from, to } of plan) {
+        // #7976: a new name keeps the rest of the old one.
+        refuseShellUnsafeText('Folder of a phase', from, 'Rename the folder.');
+        // lstat, not existsSync: a dangling symlink at the destination is an occupant existsSync cannot see.
+        if (present.has(to) || (!dirs.includes(to) && node_fs_1.default.lstatSync(node_path_1.default.join(phasesDir, to), { throwIfNoEntry: false }) !== undefined)) {
+            error(`Cannot renumber phase directory ${from} to ${to}: ${to} already exists in ${toPosixPath(phasesDir)}. Nothing was changed.`);
+        }
+        present.delete(from);
+        present.add(to);
+    }
 }
 function selectIntegerRenames(dirs, removedInt, context) {
     return renameEligible(dirs, context)
@@ -2802,29 +3055,46 @@ function selectIntegerRenames(dirs, removedInt, context) {
             : null;
     })
         .filter((item) => item !== null)
-        .sort((a, b) => a.oldInt !== b.oldInt ? b.oldInt - a.oldInt : (b.decimal || 0) - (a.decimal || 0));
+        // Ascending, as selectDecimalRenames: a descending order moved `03-x` onto a still-present `02-x`.
+        .sort((a, b) => a.oldInt !== b.oldInt ? a.oldInt - b.oldInt : (a.decimal || 0) - (b.decimal || 0));
 }
-function renameDecimalPhases(phasesDir, baseInt, removedDecimal, context) {
+function renameDecimalPhases(phasesDir, baseInt, removedDecimal, context, move) {
     const renamedDirs = [];
     const renamedFiles = [];
+    const renamedFileCollisions = [];
     const toRename = selectDecimalRenames(readSubdirectories(phasesDir, true), baseInt, removedDecimal, context);
     assertUnambiguousCustomDirectories(toRename.map(item => item.dir), context);
     for (const item of toRename) {
         const newDecimal = item.oldDecimal - 1;
         const oldPhaseId = `${baseInt}.${item.oldDecimal}`;
         const newPhaseId = `${baseInt}.${newDecimal}`;
-        const newDirName = `${item.prefix}.${newDecimal}-${item.slug}`;
-        (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
+        const newDirName = decimalRenameDirName(item);
+        move(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
         renamedDirs.push({ from: item.dir, to: newDirName });
         for (const f of node_fs_1.default.readdirSync(node_path_1.default.join(phasesDir, newDirName))) {
             if (f.includes(oldPhaseId)) {
                 const newFileName = f.replace(oldPhaseId, newPhaseId);
-                (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, newDirName, f), node_path_1.default.join(phasesDir, newDirName, newFileName));
+                const destPath = node_path_1.default.join(phasesDir, newDirName, newFileName);
+                // Same collision guard as renameIntegerPhases: a stray file already at the destination is moved aside,
+                // never overwritten, and the move is reported in `renamed_file_collisions`.
+                if (node_fs_1.default.lstatSync(destPath, { throwIfNoEntry: false }) !== undefined) {
+                    const displacedName = findOrphanedDisplacementName(node_path_1.default.join(phasesDir, newDirName), newFileName);
+                    if (displacedName === null) {
+                        renamedFileCollisions.push({ from: f, to: newFileName, displaced_to: null });
+                        continue;
+                    }
+                    move(destPath, node_path_1.default.join(phasesDir, newDirName, displacedName));
+                    move(node_path_1.default.join(phasesDir, newDirName, f), destPath);
+                    renamedFiles.push({ from: f, to: newFileName });
+                    renamedFileCollisions.push({ from: f, to: newFileName, displaced_to: displacedName });
+                    continue;
+                }
+                move(node_path_1.default.join(phasesDir, newDirName, f), destPath);
                 renamedFiles.push({ from: f, to: newFileName });
             }
         }
     }
-    return { renamedDirs, renamedFiles };
+    return { renamedDirs, renamedFiles, renamedFileCollisions };
 }
 /**
  * Find a free name to move an occupying file aside to, on collision, so the
@@ -2840,16 +3110,17 @@ function renameDecimalPhases(phasesDir, baseInt, removedDecimal, context) {
  */
 function findOrphanedDisplacementName(dir, fileName) {
     const base = `${fileName}.orphaned`;
-    if (!node_fs_1.default.existsSync(node_path_1.default.join(dir, base)))
+    // lstat, not exists: a dangling symlink is an occupied name that existsSync reports free.
+    if (node_fs_1.default.lstatSync(node_path_1.default.join(dir, base), { throwIfNoEntry: false }) === undefined)
         return base;
     for (let n = 2; n <= 100; n++) {
         const candidate = `${base}.${n}`;
-        if (!node_fs_1.default.existsSync(node_path_1.default.join(dir, candidate)))
+        if (node_fs_1.default.lstatSync(node_path_1.default.join(dir, candidate), { throwIfNoEntry: false }) === undefined)
             return candidate;
     }
     return null;
 }
-function renameIntegerPhases(phasesDir, removedInt, context) {
+function renameIntegerPhases(phasesDir, removedInt, context, move) {
     const renamedDirs = [];
     const renamedFiles = [];
     const renamedFileCollisions = [];
@@ -2858,40 +3129,14 @@ function renameIntegerPhases(phasesDir, removedInt, context) {
     for (const item of toRename) {
         const newInt = item.oldInt - 1;
         const newPadded = String(newInt).padStart(2, '0');
-        const oldPadded = String(item.oldInt).padStart(2, '0');
         const letterSuffix = item.letter || '';
         const decimalSuffix = item.decimal !== null ? `.${item.decimal}` : '';
-        const oldPrefix = `${oldPadded}${letterSuffix}${decimalSuffix}`;
         const newPrefix = `${newPadded}${letterSuffix}${decimalSuffix}`;
-        const newDirName = `${newPrefix}-${item.slug}`;
-        // WARNING-3 (#3511 review): the directory match above accepts an
-        // UNPADDED leading number (`\d+`), so a supported rename can pair a
-        // 2-padded dir with an unpadded-numbered artifact — dir `9-slug` holding
-        // `9-VERIFICATION.md`. Renaming files by `f.startsWith(oldPrefix)` alone
-        // (oldPrefix always 2-padded) misses that file: it becomes desynced from
-        // its now-renamed directory and the phase reads `missing`. Try the
-        // UNPADDED old-prefix form as a fallback so such an artifact renames
-        // alongside its directory. A trailing-digit boundary check keeps the
-        // unpadded form from over-matching a DIFFERENT phase's file (unpadded
-        // prefix "1" must not match "10-…").
-        const oldPrefixUnpadded = `${item.oldInt}${letterSuffix}${decimalSuffix}`;
-        (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
+        const newDirName = integerRenameDirName(item);
+        move(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
         renamedDirs.push({ from: item.dir, to: newDirName });
         for (const f of node_fs_1.default.readdirSync(node_path_1.default.join(phasesDir, newDirName))) {
-            let matchedPrefix = null;
-            if (f.startsWith(oldPrefix)) {
-                matchedPrefix = oldPrefix;
-            }
-            else if (oldPrefixUnpadded !== oldPrefix &&
-                f.startsWith(oldPrefixUnpadded) &&
-                // Token-boundary check: the character immediately after the unpadded
-                // prefix must be a separator (`-`, `.`) or end-of-name, not any
-                // non-digit. A bare `!/^\d/` test (prior form) let a LETTER through
-                // too, so unpadded prefix "2" wrongly matched "2FA-notes.md" (a
-                // wholly unrelated file whose name merely starts with the digit).
-                (f.length === oldPrefixUnpadded.length || /^[-.]/.test(f.slice(oldPrefixUnpadded.length)))) {
-                matchedPrefix = oldPrefixUnpadded;
-            }
+            const matchedPrefix = integerArtifactPrefix(item, f);
             if (matchedPrefix) {
                 const newFileName = newPrefix + f.slice(matchedPrefix.length);
                 const destPath = node_path_1.default.join(phasesDir, newDirName, newFileName);
@@ -2910,7 +3155,7 @@ function renameIntegerPhases(phasesDir, removedInt, context) {
                 // canonical name. This also handles a target that was already
                 // claimed by an EARLIER file in this same pass, since that earlier
                 // rename already created it on disk.
-                if (node_fs_1.default.existsSync(destPath)) {
+                if (node_fs_1.default.lstatSync(destPath, { throwIfNoEntry: false }) !== undefined) {
                     const displacedName = findOrphanedDisplacementName(node_path_1.default.join(phasesDir, newDirName), newFileName);
                     if (displacedName === null) {
                         // No free displacement name within the bounded search — fall
@@ -2918,25 +3163,18 @@ function renameIntegerPhases(phasesDir, removedInt, context) {
                         renamedFileCollisions.push({ from: f, to: newFileName, displaced_to: null });
                         continue;
                     }
-                    (0, shell_command_projection_cjs_1.retryRenameSync)(destPath, node_path_1.default.join(phasesDir, newDirName, displacedName));
-                    (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, newDirName, f), destPath);
+                    move(destPath, node_path_1.default.join(phasesDir, newDirName, displacedName));
+                    move(node_path_1.default.join(phasesDir, newDirName, f), destPath);
                     renamedFiles.push({ from: f, to: newFileName });
                     renamedFileCollisions.push({ from: f, to: newFileName, displaced_to: displacedName });
                     continue;
                 }
-                (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, newDirName, f), destPath);
+                move(node_path_1.default.join(phasesDir, newDirName, f), destPath);
                 renamedFiles.push({ from: f, to: newFileName });
             }
         }
     }
     return { renamedDirs, renamedFiles, renamedFileCollisions };
-}
-function decrementRoadmapPhaseNumber(raw, removedInt) {
-    const num = parseInt(raw, 10);
-    // #3185: canonical sentinel predicate (SENTINEL_RANGES [0,999]) — this was a local 999-only literal that admitted Phase 0.
-    if (!Number.isInteger(num) || num <= removedInt || isSentinelPhaseId(num))
-        return raw;
-    return String(num - 1);
 }
 function decrementRoadmapPhaseToken(raw, removedInt) {
     const match = String(raw).match(/^(\d+)(\.\d+)?$/);
@@ -2989,6 +3227,36 @@ function findDataRowLine(sectionText, dataRowIndex) {
     }
     return null;
 }
+/** The lines of the FIRST GFM table in `sectionText` (header through its last pipe row), the table `findDataRowLine` addresses. */
+function firstTableLines(sectionText) {
+    const lines = sectionText.split(/\r?\n/);
+    const start = lines.findIndex((line) => {
+        const trimmed = line.trim();
+        return trimmed.startsWith('|') && trimmed.indexOf('|', 1) !== -1;
+    });
+    if (start === -1)
+        return [];
+    let end = start;
+    while (end < lines.length && lines[end].trim().startsWith('|'))
+        end += 1;
+    return lines.slice(start, end);
+}
+/** The `M-NN` id with each segment's padding dropped (`03-02` is `3-02`); null for any other id. */
+const canonicalMilestoneId = (id) => {
+    const segments = /^(\d+)-(\d+)$/.exec(id);
+    return segments === null ? null : `${parseInt(segments[1], 10)}-${parseInt(segments[2], 10)}`;
+};
+/**
+ * #6643: the canonical `M-NN` id a `phase remove` of a milestone-prefixed phase names, null for any other removal. That
+ * removal deletes the phase's own heading, checklist entry and Progress row and renumbers nothing after it: phase `4-01`
+ * is not `3-01` plus one, so the later headings, rows, `NN-MM` plan references and the directories keep their ids. The
+ * ROADMAP rewrite and the directory renames both ask here, so they cannot disagree.
+ */
+function milestoneRemovalTargetId(targetPhase, isDecimal, customTarget, convention) {
+    if (customTarget || isDecimal || convention !== 'milestone-prefixed')
+        return null;
+    return canonicalMilestoneId((0, roadmap_progress_cjs_1.parseProgressPhaseCell)(targetPhase, { convention })?.id ?? '');
+}
 // #3685: mirror requirementsUpdated's diff-tracking contract — the caller
 // (cmdPhaseRemove) used to report `roadmap_updated: true` unconditionally,
 // hardcoded regardless of whether this transform actually changed
@@ -2996,9 +3264,8 @@ function findDataRowLine(sectionText, dataRowIndex) {
 // the caller report accurately, the same fix #3685 applied to
 // `cmdPhaseComplete` and #2640/#2974 already applied to this same function's
 // sibling `stateUpdated` flag a few lines below in `cmdPhaseRemove`.
-function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, removedInt, ctx, customTarget, stableIds) {
-    const cwd = ctx.projectRoot;
-    return withPlanningLock(cwd, () => {
+function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, removedInt, ctx, customTarget, stableIds, warnings, beforeWrite) {
+    return underCallersPlanningLock(() => {
         const originalContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
         let content = originalContent;
         const escaped = (0, pattern_cjs_1.escapeRegex)(targetPhase);
@@ -3009,7 +3276,16 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
         // makes the token padding-insensitive in both directions without widening
         // to other ids: the token stays anchored between `Phase\s+`/line-start and
         // `:`/whitespace/end, so `0*2` still never matches `Phase 12:`.
-        const padTolerant = customTarget ? escaped : `0*${escaped}`;
+        const progressConvention = resolvePhaseIdConvention(ctx);
+        // #6643: under `milestone-prefixed` the removed id is one `M-NN` token (`3-02`), read by the Progress owner's cell parser
+        // for that convention, so the heading, checklist entry and Progress row of `3-02` are matched by the whole id — never by its
+        // leading integer (`3`, which is phase `3-01`'s row too). Each digit segment is zero-pad-insensitive, as the integer id is.
+        const milestoneTargetId = milestoneRemovalTargetId(targetPhase, isDecimal, customTarget, progressConvention);
+        const padTolerant = customTarget
+            ? escaped
+            : milestoneTargetId !== null
+                ? milestoneTargetId.split('-').map((segment) => `0*${segment}`).join('-')
+                : `0*${escaped}`;
         const stableIdentity = (id) => stableIds.has((isCustomPhaseId(id) ? id : normalizePhaseName(id)).toLowerCase());
         // SECTION-DELETION (not a section-body edit) — removes the phase's ENTIRE
         // detail section INCLUDING its own heading line. Migrated onto deleteSection
@@ -3047,24 +3323,60 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
         // #5762: the slice is the Progress owner's (`editRoadmapProgress`), the write side of the
         // rule every reader uses; `headingless: 'skip'` keeps the pre-owner "no `## Progress`
         // heading, no row delete" (a row delete must not guess a table by column names alone).
-        const matchRemovedProgressRow = (row) => {
+        const isCustomId = projectCustomIdTest(originalContent, ctx);
+        const isRemovedProgressRow = (row) => {
             const firstCellRaw = (Object.values(row)[0] ?? '').trim();
-            if (customTarget) {
-                return new RegExp(`^${escaped}\\.?(?:\\s|$)`, 'i').test(firstCellRaw);
-            }
-            if (isDecimal) {
-                return new RegExp(`^${padTolerant}\\.?(?:\\s|$)`, 'i').test(firstCellRaw);
-            }
-            const leadingMatch = firstCellRaw.match(/^0*(\d+)(\.\d+)?/);
-            if (!leadingMatch || leadingMatch[2])
+            // #6643: the Progress owner's row finder (`N`, `N.`, `N:`, each with an optional name); a word-prefixed cell
+            // (`Phase 4: D`) is deliberately not writable, so it is left as written.
+            if (customTarget)
+                return (0, roadmap_progress_cjs_1.progressPhaseCellRe)(escaped).test(firstCellRaw);
+            if (isDecimal)
+                return (0, roadmap_progress_cjs_1.progressPhaseCellRe)(padTolerant).test(firstCellRaw);
+            // A digit-led cell only (`PHASE_CELL_LEAD_SRC` holds no `Phase` word); an integer removal also takes the rows the
+            // readers list by their leading number (`3) C`, `3-setup`).
+            if (!new RegExp(`^${roadmap_progress_cjs_1.PHASE_CELL_LEAD_SRC}\\d`, 'i').test(firstCellRaw))
                 return false;
-            return parseInt(leadingMatch[1], 10) === removedInt;
+            const parsedCell = (0, roadmap_progress_cjs_1.parseProgressPhaseCell)(firstCellRaw, { convention: progressConvention, leadingInteger: true, isCustomId });
+            // A whole-number id only: a decimal (`3.1`) or letter-suffixed (`3A`) cell is another phase, not the removed integer.
+            if (parsedCell === null)
+                return false;
+            // The removed `M-NN` id is the row's whole id, so `3-02` deletes only its own row.
+            if (milestoneTargetId !== null)
+                return canonicalMilestoneId(parsedCell.id) === milestoneTargetId;
+            if (!/^\d+$/.test(parsedCell.id))
+                return false;
+            return parseInt(parsedCell.id, 10) === removedInt;
         };
+        // Another milestone's row of the removed number is not deleted: the row match of `phase complete`.
+        const removedMilestone = roadmapParserMod.progressRowMilestone(originalContent, ctx, padTolerant);
+        const currentMilestone = roadmapParserMod.progressRowMilestone(originalContent, ctx, null);
+        // #6643: removing `N.M` renumbers the later sibling decimals of N (`N.M+1` -> `N.M`, ...) in headings, checklist
+        // entries and Progress rows, as `renameDecimalPhases` does their directories; removing integer N renumbers phases above N.
+        const decimalTarget = isDecimal && !customTarget ? /^0*(\d+)\.(\d+)$/.exec(targetPhase) : null;
+        // A milestone-prefixed `M-NN` removal renumbers nothing (see milestoneRemovalTargetId): the heading, entry and
+        // Progress-row passes never match a later `M-NN` id, and the decrement below would shift a later
+        // `Depends on: Phase 4-01` and every `NN-MM` plan reference by the removed id's leading integer.
+        const renumbersLater = milestoneTargetId === null && !customTarget && (!isDecimal || decimalTarget !== null);
+        // When the removed phase's row cannot be told apart, no Progress row is deleted or renumbered, and a warning says so.
+        let progressRowAmbiguous = false;
         content = (0, roadmap_progress_cjs_1.editRoadmapProgress)(content, (progressSection) => {
-            const deleteResult = (0, markdown_table_cjs_2.deleteTableRow)(progressSection, matchRemovedProgressRow);
+            const found = (0, roadmap_progress_cjs_1.milestoneRowMatch)(progressSection, isRemovedProgressRow, removedMilestone);
+            progressRowAmbiguous = found.ambiguous;
+            if (found.ambiguous)
+                warnings.push(`Progress table: more than one row has phase ${targetPhase} and it is not known which one belongs to the removed phase, so no row was deleted or renumbered; remove that row by hand${renumbersLater ? ' and renumber the later ones' : ''}`);
+            const deleteResult = (0, markdown_table_cjs_2.deleteTableRow)(progressSection, found.match);
             return deleteResult.ok ? deleteResult.value : progressSection;
         }, { headingless: 'skip' });
-        if (!isDecimal && !customTarget) {
+        const renumberToken = (token) => {
+            if (decimalTarget === null)
+                return decrementRoadmapPhaseToken(token, removedInt);
+            const sibling = /^(0*)(\d+)\.(\d+)$/.exec(token);
+            if (sibling === null || parseInt(sibling[2], 10) !== parseInt(decimalTarget[1], 10))
+                return token;
+            const decimal = parseInt(sibling[3], 10);
+            return decimal > parseInt(decimalTarget[2], 10) ? `${sibling[1]}${sibling[2]}.${decimal - 1}` : token;
+        };
+        if (renumbersLater) {
             // #1729: fold an optional pre-colon ( ) tag into the suffix capture so it
             // is re-emitted verbatim — a tagged later phase still gets renumbered.
             // #5007 (Phase 6 / ADR-4910 §8): composes phaseHeadingPrefixSrcFor
@@ -3090,11 +3402,12 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
             // token unchanged, so a heading this widening newly matches (e.g.
             // "Phase 12A:") is written back byte-for-byte unchanged, identical to
             // the pre-migration outcome of the whole regex simply not matching it.
-            content = content.replace(new RegExp(`(#{2,4}\\s*${phaseHeadingPrefixSrcFor(PHASE_HEADING_BASELINE.LABEL_ONLY)})(${PHASE_NUMBER_TOKEN_SOURCE})(${OPTIONAL_PHASE_TAG_SOURCE}\\s*:)`, 'gi'), (_match, prefix, num, suffix) => `${prefix}${stableIdentity(num) ? num : decrementRoadmapPhaseToken(num, removedInt)}${suffix}`);
+            content = content.replace(new RegExp(`(#{2,4}\\s*${phaseHeadingPrefixSrcFor(PHASE_HEADING_BASELINE.LABEL_ONLY)})(${PHASE_NUMBER_TOKEN_SOURCE})(${OPTIONAL_PHASE_TAG_SOURCE}\\s*:)`, 'gi'), (_match, prefix, num, suffix) => `${prefix}${stableIdentity(num) ? num : renumberToken(num)}${suffix}`);
             content = content.replace(
             // `decorated`, as the delete above: a struck-through or emoji entry is renumbered too,
-            // or two entries would share one number after the remove.
-            new RegExp(`(${(0, phase_entry_grammar_cjs_1.phaseEntryPrefixSrc)({ decorated: true })}Phase[ \\t]+)(\\d+)([ \\t]*:|[ \\t]+|(?=\\r?$))`, 'gim'), (_match, prefix, num, suffix) => `${prefix}${stableIdentity(num) ? num : decrementRoadmapPhaseNumber(num, removedInt)}${suffix}`);
+            // or two entries would share one number after the remove. The id is whole (`5.1` is one id), so a
+            // decimal entry follows its heading.
+            new RegExp(`(${(0, phase_entry_grammar_cjs_1.phaseEntryPrefixSrc)({ decorated: true })}Phase[ \\t]+)(\\d+(?:\\.\\d+)?)([ \\t]*:|[ \\t]+|(?=\\r?$))`, 'gim'), (_match, prefix, num, suffix) => `${prefix}${stableIdentity(num) ? num : renumberToken(num)}${suffix}`);
             // ORDINAL-RENUMBER — CELL EDIT (not row-deletion) — migrated onto
             // updateTableCell (ADR-2143 §7, sibling of the deleteTableRow scoping
             // directly above). The prior whole-document regex
@@ -3113,10 +3426,9 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
             // decremented a second time (matching on the row's CURRENT value alone,
             // without this guard, would keep re-firing on each pass).
             //
-            // `phaseCellShapeRe` is the exact digit+dot-space shape the old regex
-            // required: a decimal sub-phase ordinal like `2.5` (no whitespace
-            // between the dot and the next character) never matches it, so it is
-            // left untouched — identical decimal-safety to the prior behaviour.
+            // The shape of the cell is `parseProgressPhaseCell`'s (below), not the old
+            // digit+dot-space regex, so a `N:` row and a decimal id follow the
+            // phase's own heading, which this remove renumbers the same way.
             //
             // updateTableCell hands the callback the TRIMMED, UNESCAPED cell value
             // only, so the row's original leading/trailing alignment padding is
@@ -3135,38 +3447,60 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
             // digits actually change.
             // #5762: the slice is the Progress owner's; no `## Progress` heading means no renumber.
             content = (0, roadmap_progress_cjs_1.editRoadmapProgress)(content, (progressSection) => {
+                if (progressRowAmbiguous)
+                    return progressSection;
                 let ordinalSection = progressSection;
-                const phaseCellShapeRe = /^(\d+)(\.\s)/;
+                // #6643: the cell shape is the Progress owner's grammar (`N.`, `N:`, `N`, a decimal id such as `5.1`), so each such
+                // spelling is renumbered in its own spelling. A word-prefixed cell (`Phase 4`) is not writable and is skipped, as is a
+                // cell whose id the decrement leaves unchanged (at or below the removed phase, a sentinel id, a multi-segment id).
+                // A decorated cell (`**3.** C`, `~~3. C~~`, `[3. C](#p3)`) keeps its decoration around the renumbered id.
+                const phaseCellIdRe = new RegExp(`^(${roadmap_progress_cjs_1.PHASE_CELL_LEAD_SRC})(\\d+(?:\\.\\d+)*)`, 'i');
                 const processedOrdinalRows = new Set();
                 let matchedRowIndex = null;
+                // #6643: a milestone with its own phase of the removed number is numbered on its own, so its rows stay whole;
+                // every other row follows its renumbered phase.
+                const namesOther = (cell) => currentMilestone !== null && (0, roadmap_progress_cjs_1.milestoneCellRelation)(cell, currentMilestone) === 'other';
+                const ownNumbering = [];
+                (0, markdown_table_cjs_2.updateTableCell)(progressSection, (row) => {
+                    if (namesOther(row['Milestone']) && isRemovedProgressRow(row))
+                        ownNumbering.push(row['Milestone']);
+                    return false;
+                }, 'Phase', (current) => current);
+                const keepsNumbers = (cell) => namesOther(cell) && ownNumbering.some((own) => (0, roadmap_progress_cjs_1.milestoneCellRelation)(cell, own) === 'this');
                 for (;;) {
                     matchedRowIndex = null;
                     const cellResult = (0, markdown_table_cjs_2.updateTableCell)(ordinalSection, (row, index) => {
                         if (processedOrdinalRows.has(index))
                             return false;
-                        const m = phaseCellShapeRe.exec(row['Phase'] ?? '');
-                        if (!m || stableIdentity(m[1]))
+                        const parsed = (0, roadmap_progress_cjs_1.parseProgressPhaseCell)(row['Phase'] ?? '', { convention: progressConvention });
+                        if (parsed === null || !phaseCellIdRe.test(row['Phase'] ?? '') || stableIdentity(parsed.id))
                             return false;
-                        const num = parseInt(m[1], 10);
-                        // #3185: canonical sentinel predicate (SENTINEL_RANGES [0,999]) — this was a local 999-only literal that admitted Phase 0.
-                        if (!Number.isInteger(num) || num <= removedInt || isSentinelPhaseId(num))
+                        if (keepsNumbers(row['Milestone']))
+                            return false;
+                        // #3185: the decrement applies the canonical sentinel predicate (SENTINEL_RANGES [0,999]).
+                        if (renumberToken(parsed.id) === parsed.id)
                             return false;
                         processedOrdinalRows.add(index);
                         matchedRowIndex = index;
                         return true;
                     }, 'Phase', (current) => {
-                        const m = phaseCellShapeRe.exec(current);
+                        const m = phaseCellIdRe.exec(current);
                         if (!m)
                             return current;
-                        const decremented = decrementRoadmapPhaseNumber(m[1], removedInt);
-                        const newContent = `${decremented}${m[2]}${current.slice(m[0].length)}`;
+                        const newContent = `${m[1]}${renumberToken(m[2])}${current.slice(m[0].length)}`;
                         const targetLine = matchedRowIndex === null ? null : findDataRowLine(ordinalSection, matchedRowIndex);
                         const padMatch = targetLine
                             ? new RegExp(`^[ \\t]*\\|(\\s*)${(0, pattern_cjs_1.escapeRegex)((0, markdown_table_cjs_2.escapeCell)(current))}(\\s*)\\|`).exec(targetLine)
                             : null;
                         const leadPad = padMatch ? padMatch[1] : ' ';
-                        const trailPad = padMatch ? padMatch[2] : ' ';
-                        return `${leadPad}${(0, markdown_table_cjs_2.escapeCell)(newContent)}${trailPad}`;
+                        const oldCell = (0, markdown_table_cjs_2.escapeCell)(current);
+                        const newCell = (0, markdown_table_cjs_2.escapeCell)(newContent);
+                        // A renumbered id is never wider than the old one (`10` → `9`, `04` → `3`). A column-aligned table keeps the cell's
+                        // raw width (the difference goes to the trailing pad); any other table keeps the cell's own trailing pad, as written.
+                        const basePad = padMatch ? padMatch[2] : ' ';
+                        const aligned = padMatch !== null && isColumnAlignedTable(firstTableLines(ordinalSection));
+                        const trailPad = aligned ? basePad + ' '.repeat(Math.max(0, oldCell.length - newCell.length)) : basePad;
+                        return `${leadPad}${newCell}${trailPad}`;
                     });
                     if (!cellResult.ok)
                         break;
@@ -3174,7 +3508,10 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
                 }
                 return ordinalSection;
             }, { headingless: 'skip' });
-            content = content.replace(/(?<![0-9-])(\d{2})-(\d{2})(?=(?:(?:-[A-Za-z][A-Za-z0-9-]*)?-(?:PLAN|SUMMARY)\.md)|(?![0-9-]))/g, (_match, phaseNum, planNum) => `${stableIdentity(phaseNum) ? phaseNum : decrementRoadmapPaddedPhaseNumber(phaseNum, removedInt)}-${planNum}`);
+            // Plan references (`NN-MM`) are keyed by the integer phase, which a decimal removal leaves in place.
+            if (!isDecimal) {
+                content = content.replace(/(?<![0-9-])(\d{2})-(\d{2})(?=(?:(?:-[A-Za-z][A-Za-z0-9-]*)?-(?:PLAN|SUMMARY)\.md)|(?![0-9-]))/g, (_match, phaseNum, planNum) => `${stableIdentity(phaseNum) ? phaseNum : decrementRoadmapPaddedPhaseNumber(phaseNum, removedInt)}-${planNum}`);
+            }
             // #5007 (Phase 6 / ADR-4910): migrated the "Depends on" bold-field
             // decrement off two hand-rolled regexes — one per bold-placement
             // variant, `**Depends on**: Phase N` and `**Depends on:** Phase N` —
@@ -3210,7 +3547,7 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
                     if (!depMatch)
                         continue;
                     const [wholeMatch, prefix, num] = depMatch;
-                    const newValue = `${prefix}${stableIdentity(num) ? num : decrementRoadmapPhaseToken(num, removedInt)}` + currentRead.value.slice(wholeMatch.length);
+                    const newValue = `${prefix}${stableIdentity(num) ? num : renumberToken(num)}` + currentRead.value.slice(wholeMatch.length);
                     if (newValue === currentRead.value)
                         continue;
                     const staged = (0, planning_document_cjs_1.setFieldValue)(dependsOnDoc, fieldId, newValue);
@@ -3222,7 +3559,7 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
                     content = dependsOnOut.value;
             }
         }
-        (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, content);
+        writeRemovalRoadmap(roadmapPath, content, beforeWrite);
         // #3685 / #3691: compare NORMALIZED bytes (what platformWriteSync actually
         // persists), not the raw pre-normalize `content` string, against the raw
         // pre-mutation `originalContent` read above — a raw `!==` here reports a
@@ -3230,8 +3567,26 @@ function updateRoadmapAfterPhaseRemoval(roadmapPath, targetPhase, isDecimal, rem
         // different-but-equivalent shape than the already-normalized on-disk
         // original (same normalization-order artifact #3685 fixed at
         // cmdMilestoneComplete; see contentChangedAfterNormalize's own doc).
-        return (0, shell_command_projection_cjs_1.contentChangedAfterNormalize)(roadmapPath, originalContent, content);
+        return { updated: (0, shell_command_projection_cjs_1.contentChangedAfterNormalize)(roadmapPath, originalContent, content) };
     });
+}
+/**
+ * #7521: writes ROADMAP.md as `platformWriteSync` does and returns the text it wrote, which `beforeWrite`
+ * gets first. It is not read back: an edit by another program in that instant would count as the
+ * command's own, and be undone.
+ */
+function writeRemovalRoadmap(roadmapPath, content, beforeWrite) {
+    const text = (0, shell_command_projection_cjs_1.normalizeContent)(roadmapPath, content, { prior: (0, shell_command_projection_cjs_1.markdownWritePrior)(roadmapPath) }).content;
+    beforeWrite(text);
+    (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, text, { verbatim: true });
+    return text;
+}
+/**
+ * #7521: the body of a ROADMAP.md rewrite that `phase remove` runs under the planning lock it already
+ * holds over its checks and its renames. The lock is not re-entrant, so it is not taken again here.
+ */
+function underCallersPlanningLock(rewrite) {
+    return rewrite();
 }
 /**
  * #3572: insert `fieldLine` at the start of STATE.md's BODY — immediately after
@@ -3261,11 +3616,11 @@ function insertStateBodyFieldAtTop(content, fieldLine) {
     const firstNewline = content.indexOf('\n');
     return fieldLine + (firstNewline > 0 && content[firstNewline - 1] === '\r' ? '\r\n' : '\n') + content;
 }
-function renameBracketArtifactFiles(phaseDir, oldId, newId, renamedFiles, renamedFileCollisions) {
+function renameBracketArtifactFiles(phaseDir, oldId, newId, renamedFiles, renamedFileCollisions, move) {
     const oldToken = bracketArtifactToken(oldId);
     const newToken = bracketArtifactToken(newId);
     for (const file of node_fs_1.default.readdirSync(phaseDir)) {
-        if (!file.startsWith(oldToken) || !/^(?:[-.]|$)/.test(file.slice(oldToken.length)))
+        if (!isBracketArtifact(oldToken, file))
             continue;
         const newFileName = newToken + file.slice(oldToken.length);
         const source = node_path_1.default.join(phaseDir, file);
@@ -3276,12 +3631,19 @@ function renameBracketArtifactFiles(phaseDir, oldId, newId, renamedFiles, rename
                 renamedFileCollisions.push({ from: file, to: newFileName, displaced_to: null });
                 continue;
             }
-            (0, shell_command_projection_cjs_1.retryRenameSync)(destination, node_path_1.default.join(phaseDir, displaced));
+            move(destination, node_path_1.default.join(phaseDir, displaced));
             renamedFileCollisions.push({ from: file, to: newFileName, displaced_to: displaced });
         }
-        (0, shell_command_projection_cjs_1.retryRenameSync)(source, destination);
+        move(source, destination);
         renamedFiles.push({ from: file, to: newFileName });
     }
+}
+/** Whether a bracket removal gives this identity a new number. */
+function bracketRemovalRenumbers(phase, subphase, removedInt, removedSubphase) {
+    if (removedSubphase !== undefined) {
+        return phase === removedInt && subphase !== undefined && subphase > removedSubphase;
+    }
+    return phase > removedInt && !isSentinelPhaseId(phase);
 }
 /**
  * #4304: the ONE identity mapping shared by the disk rename
@@ -3327,12 +3689,8 @@ function computeBracketRenumberMapping(phasesDir, roadmapContent, ranges, contex
             continue;
         record(Number(id.phase), id.subphase === undefined ? undefined : Number(id.subphase));
     }
-    const filtered = [...identities.values()].filter(({ phase, subphase }) => {
-        if (removedSubphase !== undefined) {
-            return phase === removedInt && subphase !== undefined && subphase > removedSubphase;
-        }
-        return phase > removedInt && !isSentinelPhaseId(phase);
-    });
+    const filtered = [...identities.values()]
+        .filter(({ phase, subphase }) => bracketRemovalRenumbers(phase, subphase, removedInt, removedSubphase));
     filtered.sort((a, b) => (a.phase - b.phase) || ((a.subphase ?? 0) - (b.subphase ?? 0)));
     return filtered.map(({ phase, subphase }) => ({
         oldId: bracketPhaseId(context, phase, subphase),
@@ -3658,17 +4016,20 @@ function assertBracketRenameDestinationsSafe(phasesDir, context, mapping, target
         occupied.add(newDirName);
     }
 }
-function renameBracketPhases(phasesDir, context, mapping) {
+function renameBracketPhases(phasesDir, context, mapping, move) {
     const renamedDirs = [];
     const renamedFiles = [];
     const renamedFileCollisions = [];
     for (const { item, newId, newDirName } of bracketRenameCandidates(phasesDir, context, mapping)) {
         // Recheck immediately before the rename as well as cmdPhaseRemove's
         // pre-mutation pass, closing the validation-to-use gap within this loop.
-        assertPhaseDirectoryDestinationSafe(phasesDir, newDirName, 'renumber into');
-        (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
+        // #7521: thrown, not printed: the caller undoes what was renamed and reports it all in one message.
+        assertPhaseDirectoryDestinationSafe(phasesDir, newDirName, 'renumber into', undefined, (message) => {
+            throw new Error(message);
+        });
+        move(node_path_1.default.join(phasesDir, item.dir), node_path_1.default.join(phasesDir, newDirName));
         renamedDirs.push({ from: item.dir, to: newDirName });
-        renameBracketArtifactFiles(node_path_1.default.join(phasesDir, newDirName), item.id, newId, renamedFiles, renamedFileCollisions);
+        renameBracketArtifactFiles(node_path_1.default.join(phasesDir, newDirName), item.id, newId, renamedFiles, renamedFileCollisions, move);
     }
     return { renamedDirs, renamedFiles, renamedFileCollisions };
 }
@@ -4370,7 +4731,6 @@ function bracketPhaseDeletionContainerBoundary(content, targetOffset) {
  * sibling then duplicates; deleting it could drop data the row carries.
  */
 function planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx) {
-    const cwd = ctx.projectRoot;
     // #4304: scope the section deletion to the active
     // milestone's own ranges (the SAME primary+details discovery the
     // checklist-row deletion below already uses), computed from the
@@ -4379,7 +4739,7 @@ function planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx) {
     // and the active one sharing the same bracket code (milestoneToken
     // folds e.g. v2.0 and v2.1 to one [CK.02]) let the shipped section's
     // own detail heading be deleted while the active one survives.
-    const preDeleteRanges = currentMilestoneRawRanges(originalContent, cwd, 'bracket');
+    const preDeleteRanges = currentMilestoneRawRanges(originalContent, ctx, 'bracket');
     // #4304: historical protection applies while SELECTING the section, not
     // only during the later per-line rewrite. A closed details archive can
     // sit inside the raw active-milestone range and carry the same folded
@@ -4429,7 +4789,7 @@ function planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx) {
     }
     let content = (0, markdown_sectionizer_cjs_1.deleteSection)(originalContent, isTargetHeading, { endOffset: deletionEndOffset });
     let roadmapLinesRewritten = content === originalContent ? 0 : 1;
-    const ranges = currentMilestoneRawRanges(content, cwd, 'bracket');
+    const ranges = currentMilestoneRawRanges(content, ctx, 'bracket');
     // #4304: progress/table-row deletion is
     // scoped to the active milestone's OWN table content
     // (bracketMilestoneOwnTableEnd, narrower than `ranges` itself, see its
@@ -4546,7 +4906,9 @@ function planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx) {
         keptOriginalLines.push({ text: line.text, active: active && !historical });
     }
     content = rewritten.join('');
-    return { content, roadmapLinesRewritten, keptOriginalLines, survivingTargetRows };
+    // #7521: the removed phase's title, as the selected heading has it.
+    const targetTitle = /:\s*(.+)$/.exec(selectedTargetHeading?.text ?? '')?.[1] ?? null;
+    return { content, roadmapLinesRewritten, keptOriginalLines, survivingTargetRows, targetTitle };
 }
 /**
  * Remove the active bracket phase and renumber its later identities. Qualified
@@ -4555,14 +4917,12 @@ function planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx) {
  * closed milestone sections. Those historical lines are never rewritten or
  * deleted. Bare artifact references remain limited to the active milestone.
  */
-function updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedSubphase, context, mapping, ctx) {
-    const cwd = ctx.projectRoot;
-    return withPlanningLock(cwd, () => {
+function updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedSubphase, context, mapping, ctx, beforeWrite) {
+    return underCallersPlanningLock(() => {
         const originalContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
         const targetId = bracketPhaseId(context, removedInt, removedSubphase);
         const { content, roadmapLinesRewritten, keptOriginalLines } = planBracketRoadmapRemoval(originalContent, targetId, mapping, ctx);
-        const bracketNormalization = { preserveFencedMarkdownStructure: true };
-        (0, shell_command_projection_cjs_1.platformWriteSync)(roadmapPath, content, bracketNormalization);
+        const written = writeRemovalRoadmap(roadmapPath, content, beforeWrite);
         // platformWriteSync's own markdown normalization (_normalizeMd) inserts
         // blank lines around headings/fences/lists and collapses runs of 3+
         // blank lines, so a KEPT line's position here can shift from its
@@ -4571,8 +4931,7 @@ function updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedS
         // line's text — so the Nth non-blank kept (original) line always
         // corresponds to the Nth non-blank persisted line; blank kept lines
         // are skipped entirely since they can never contain a tracked identity.
-        const persistedContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
-        const persistedNonBlankLineNumbers = splitRoadmapLineRecords(persistedContent)
+        const persistedNonBlankLineNumbers = splitRoadmapLineRecords(written)
             .filter((line) => line.text.trim() !== '')
             .map((line) => line.lineNumber);
         const referencesLeftUntouched = [];
@@ -4589,7 +4948,7 @@ function updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedS
             }
         }
         return {
-            updated: (0, shell_command_projection_cjs_1.contentChangedAfterNormalize)(roadmapPath, originalContent, content, bracketNormalization),
+            updated: (0, shell_command_projection_cjs_1.contentChangedAfterNormalize)(roadmapPath, originalContent, content),
             roadmapLinesRewritten,
             referencesLeftUntouched,
         };
@@ -4645,8 +5004,7 @@ function unrepresentableBracketIdsAffectedByRemoval(content, ranges, removedInt,
  * refuse on, or null.
  */
 function stateCurrentPhaseAffectedByBracketRemoval(ctx, targetId, mapping) {
-    const cwd = ctx.projectRoot;
-    const statePath = node_path_1.default.join(planningDir(cwd), 'STATE.md');
+    const statePath = node_path_1.default.join(planningDir(ctx), 'STATE.md');
     if (!node_fs_1.default.existsSync(statePath))
         return null;
     const rawState = node_fs_1.default.readFileSync(statePath, 'utf-8');
@@ -4678,17 +5036,504 @@ function stateCurrentPhaseAffectedByBracketRemoval(ctx, targetId, mapping) {
         && (id.subphase === undefined ? subphase === undefined : Number(id.subphase) === subphase);
     return sameNumber(targetId) || mapping.some(({ oldId }) => sameNumber(oldId)) ? String(current).trim() : null;
 }
+/** A name as a `phase remove` refusal shows it: printable, and unable to end its own quotation. */
+function quotedName(name) {
+    return JSON.stringify(planScanMod.printableName(name));
+}
+/** At most five quoted names, then how many are left out. */
+function quotedNameList(names) {
+    const shown = names.slice(0, 5).map(quotedName).join(', ');
+    return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown;
+}
+/** A link to a folder, or to nothing. A link to a file is not a phase folder. */
+function isFolderLink(linkPath) {
+    try {
+        return node_fs_1.default.statSync(linkPath).isDirectory();
+    }
+    catch {
+        return true;
+    }
+}
+const codeOf = (err) => err.code ?? 'unknown error';
+/** `target` when it does not grant `mode`; null when it does, or when it is not there. */
+function accessBlock(target, mode, how) {
+    try {
+        node_fs_1.default.accessSync(target, mode);
+        return null;
+    }
+    catch (err) {
+        const code = codeOf(err);
+        return code === 'ENOENT' ? null : { blocked: target, how, code };
+    }
+}
+/** What a folder must grant for one of its entries to be deleted or renamed. */
+const CHANGE_ENTRIES = node_fs_1.default.constants.W_OK | node_fs_1.default.constants.X_OK;
+/** The entries of `dir`, once it can be listed and, if it has any, changed. An empty folder is its parent's concern. */
+function listChangeableFolder(dir) {
+    let entries;
+    try {
+        entries = node_fs_1.default.readdirSync(dir, { withFileTypes: true });
+    }
+    catch (err) {
+        return { blocked: dir, how: 'could not be listed', code: codeOf(err) };
+    }
+    return (entries.length > 0 ? accessBlock(dir, CHANGE_ENTRIES, 'cannot be changed') : null) ?? { entries };
+}
+/**
+ * Every entry below `dir` that is no folder, as a `/`-separated path from `dir`, once `dir` and every
+ * folder below it can be listed and changed: a delete fails half way on one that cannot be. Links are
+ * not followed, because the delete removes them as links. A folder that vanishes during the walk has
+ * nothing left to fail on.
+ */
+function listPhaseTree(dir) {
+    const folder = listChangeableFolder(dir);
+    if ('blocked' in folder)
+        return folder;
+    const files = [];
+    for (const entry of folder.entries) {
+        if (!entry.isDirectory()) {
+            files.push(entry.name);
+            continue;
+        }
+        const below = listPhaseTree(node_path_1.default.join(dir, entry.name));
+        if (!('blocked' in below))
+            files.push(...below.files.map((file) => `${entry.name}/${file}`));
+        else if (below.code !== 'ENOENT')
+            return below;
+    }
+    return { files };
+}
+/** #7521: the name prefix that says a removal is not finished. `.removed-` is the finished one. */
+const UNFINISHED = phaseLocatorMod.UNFINISHED_REMOVAL_PREFIX;
+/**
+ * #7521: `phase remove` sets the target folder aside, in one step, before it renumbers anything,
+ * and deletes it last. `.planning/` is tried first, where no phase reader looks. The phases folder is
+ * the second place: for a `phases` on another filesystem, and for a folder that cannot be changed,
+ * which macOS renames only within its parent.
+ */
+function setFolderAside(folder, parents) {
+    // No other unfinished name is there: `phase remove` refuses first.
+    const name = `${UNFINISHED}${node_path_1.default.basename(folder)}`;
+    let code = '';
+    for (const parent of parents) {
+        const aside = node_path_1.default.join(parent, name);
+        try {
+            (0, shell_command_projection_cjs_1.retryRenameSync)(folder, aside);
+            return { aside };
+        }
+        catch (err) {
+            if (renameTookEffect(folder, aside))
+                return { aside };
+            code = codeOf(err);
+        }
+    }
+    return { code };
+}
+/** Whether a rename that threw moved the entry all the same, going by the disk. */
+function renameTookEffect(from, to) {
+    const there = (target) => node_fs_1.default.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+    try {
+        return !there(from) && there(to);
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * #7521: takes back what a failed `phase remove` changed: ROADMAP.md first, then the renames newest
+ * first, then the set-aside folder. It stops at the first thing it cannot take back, which leaves
+ * ROADMAP.md and the folder numbers agreeing with each other as far as it can. A ROADMAP.md that holds
+ * neither the bytes from before nor what this run is known to have written is left alone. `moved` and
+ * `aside` are emptied of what was taken back; `aside.from` is null for the empty marker of a phase
+ * with no folder. Returns whether everything was.
+ */
+function undoRemoval(roadmap, moved, aside) {
+    let roadmapRestored = false;
+    try {
+        const current = node_fs_1.default.readFileSync(roadmap.path);
+        const changed = !current.equals(roadmap.before);
+        if (changed && !current.equals(roadmap.written))
+            return { roadmapRestored, complete: false };
+        if (roadmap.link !== null) {
+            if (!node_fs_1.default.lstatSync(roadmap.path).isSymbolicLink()) {
+                const link = `${roadmap.backup}.link`;
+                node_fs_1.default.symlinkSync(roadmap.link, link);
+                (0, shell_command_projection_cjs_1.retryRenameSync)(link, roadmap.path);
+            }
+        }
+        else if (changed) {
+            (0, shell_command_projection_cjs_1.retryRenameSync)(roadmap.backup, roadmap.path);
+        }
+        roadmapRestored = true;
+        while (moved.length > 0) {
+            const { from, to } = moved[moved.length - 1];
+            if ((0, shell_command_projection_cjs_1.entryTakenByAnother)(to, from))
+                return { roadmapRestored, complete: false };
+            (0, shell_command_projection_cjs_1.retryRenameSync)(to, from);
+            moved.pop();
+        }
+        if (aside.to !== null) {
+            if (aside.from === null)
+                node_fs_1.default.rmdirSync(aside.to);
+            else
+                (0, shell_command_projection_cjs_1.retryRenameSync)(aside.to, aside.from);
+            aside.to = null;
+        }
+    }
+    catch {
+        return { roadmapRestored, complete: false };
+    }
+    return { roadmapRestored, complete: true };
+}
+/**
+ * #7521: deletes the ROADMAP.md copy, then the record, its own step: the removal or its undo is already
+ * complete. The record stays while the copy does, so the next run can still tell the case. What stays is
+ * reported and excluded from git, so a commit of all of `.planning/` does not carry it.
+ */
+function deleteRemovalFiles(ctx, copy, record) {
+    for (const file of [copy, record]) {
+        try {
+            node_fs_1.default.rmSync(file, { force: true });
+        }
+        catch (err) {
+            const kept = file === copy ? [copy, record] : [record];
+            for (const each of kept)
+                (0, git_info_exclude_cjs_1.excludeFromGit)(node_path_1.default.dirname(each), node_path_1.default.basename(each));
+            const relative = (each) => toPosixPath(node_path_1.default.relative(ctx.projectRoot, each));
+            return {
+                path: relative(file),
+                code: codeOf(err),
+                git_ignored: kept.every((each) => (0, git_info_exclude_cjs_1.isIgnoredByGit)(node_path_1.default.dirname(each), node_path_1.default.basename(each))),
+                ...(file === copy ? { record: relative(record) } : {}),
+            };
+        }
+    }
+    return null;
+}
+/** `deleteRemovalFiles` once the removal is complete, with the warning about what stayed. */
+function removeRemovalFiles(ctx, targetPhase, copy, record) {
+    const left = deleteRemovalFiles(ctx, copy, record);
+    if (left)
+        process.stderr.write(`Warning: phase ${targetPhase} is removed, but ${roadmapCopyNotice(left)}\n`);
+    return left;
+}
+// Node's clock can lag the time a file gets by this much: on Windows it reads a coarse system time.
+const CLOCK_LAG_MS = 16;
+/**
+ * #7521: why ROADMAP.md or the phases/ folder keeps a command that started at `startedAt` from removing a
+ * phase, null when both are older. A command started after another one is complete is a new request. A
+ * file time on a whole second may come from a file system that keeps no finer one, so the start is then
+ * taken to that second as well.
+ */
+function changedSinceStart(ctx, planning, startedAt) {
+    const times = ['ROADMAP.md', 'phases'].flatMap((name) => {
+        const file = node_path_1.default.join(planning, name);
+        const stats = node_fs_1.default.statSync(file, { throwIfNoEntry: false });
+        return stats === undefined ? [] : [{ name, file, time: stats.mtimeMs }];
+    });
+    const future = times.find(({ time }) => time - Date.now() > CLOCK_LAG_MS);
+    if (future) {
+        const again = future.name === 'phases' ? 'create a file in it and delete it' : 'save the file again';
+        return `${shownPath(ctx, future.file)} was modified at ${new Date(Math.round(future.time)).toISOString()}, which is in the future, `
+            + 'so it cannot be told whether another command changed the phases after this one was started. Nothing was changed. '
+            + `A clock may differ: check that no other command is running, then ${again}.`;
+    }
+    const changed = times.some(({ time }) => (time % 1000 === 0
+        ? time >= Math.floor(startedAt / 1000) * 1000
+        : time - startedAt > CLOCK_LAG_MS));
+    return changed
+        ? 'another command changed the phases after this one was started. Nothing was changed. '
+            + 'Check ROADMAP.md, then run it again if the phase is still to be removed.'
+        : null;
+}
+/**
+ * #7521: the last change a removal makes under its locks: the phases/ folder, or ROADMAP.md where there is
+ * none or its time cannot be set, is given the time of now, so a command started before this refuses. Where
+ * neither time can be set, the removal that is done does not fail.
+ */
+function stampRemoval(planning) {
+    for (const name of ['phases', 'ROADMAP.md']) {
+        const now = Date.now();
+        // A whole second would be read as a coarse file time.
+        const stamp = new Date(now % 1000 === 0 ? now - 1 : now);
+        try {
+            node_fs_1.default.utimesSync(node_path_1.default.join(planning, name), stamp, stamp);
+            return;
+        }
+        catch {
+            // The next one.
+        }
+    }
+}
+/** Which file `file` under `dir` is and how it was last written, so a rewritten one is told apart (#7521). */
+function removalFileInstance(dir, file) {
+    try {
+        const { dev, ino, size, mtimeNs } = node_fs_1.default.lstatSync(node_path_1.default.join(dir, file), { bigint: true });
+        return `${file}\0${dev}:${ino}:${size}:${mtimeNs}`;
+    }
+    catch {
+        return `${file}\0`;
+    }
+}
+/** What a message says about a copy that stayed. */
+function roadmapCopyNotice({ path: copy, code, git_ignored: ignored, record }) {
+    return `${quotedName(copy)} could not be deleted (${code}). \`phase remove\` refuses while it is there: delete it by hand.`
+        + (record === undefined ? '' : ` ${quotedName(record)} stays with it: delete that too.`)
+        + (ignored ? '' : ' git does not ignore it.');
+}
+/** Whether the integer renumbering renames `file`, and by which prefix: the padded one, else the unpadded one. */
+function integerArtifactPrefix(item, file) {
+    const suffix = `${item.letter || ''}${item.decimal !== null ? `.${item.decimal}` : ''}`;
+    const padded = `${String(item.oldInt).padStart(2, '0')}${suffix}`;
+    if (file.startsWith(padded))
+        return padded;
+    // WARNING-3 (#3511 review): the directory match accepts an UNPADDED leading number (`\d+`), so a supported
+    // rename can pair a 2-padded dir with an unpadded-numbered artifact — dir `9-slug` holding `9-VERIFICATION.md`.
+    // The character after the unpadded prefix must be a separator (`-`, `.`) or end-of-name: unpadded prefix "1"
+    // must not match "10-…", nor "2" match "2FA-notes.md".
+    const unpadded = `${item.oldInt}${suffix}`;
+    return unpadded !== padded && file.startsWith(unpadded)
+        && (file.length === unpadded.length || /^[-.]/.test(file.slice(unpadded.length))) ? unpadded : null;
+}
+/** Whether the bracket renumbering renames `file`. */
+function isBracketArtifact(token, file) {
+    return file.startsWith(token) && /^(?:[-.]|$)/.test(file.slice(token.length));
+}
+/**
+ * #7521: every summary file the `phase remove` delete guard refuses over. The guard asks whether the
+ * folder holds any record of finished work, at any depth, not how many plans are summarized:
+ * scanPhasePlans pairs summaries with plans in the root and `plans/` only, so a root-style name inside
+ * `plans/` is none of its own. `uncounted` are the files found by name alone. A missing `plans/` is
+ * normal.
+ */
+function summaryFilesAtRisk(phaseDir) {
+    const tree = listPhaseTree(phaseDir);
+    if ('blocked' in tree)
+        return tree;
+    const plansDir = node_path_1.default.join(phaseDir, 'plans');
+    let nestedNames = [];
+    try {
+        nestedNames = node_fs_1.default.readdirSync(plansDir);
+    }
+    catch (err) {
+        // A real `plans` folder was walked above; what fails here is a file or a link named `plans`.
+        const code = codeOf(err);
+        if (code === 'ENOTDIR')
+            return { broken: plansDir, problem: 'is not a folder' };
+        if (code !== 'ENOENT')
+            return { blocked: plansDir, how: 'could not be listed', code };
+        // A listed `plans` that reads as missing is a link that leads nowhere (#7392), not an absent folder.
+        if (tree.files.includes('plans'))
+            return { broken: plansDir, problem: 'is a link that leads nowhere' };
+    }
+    const scan = scanPhasePlans(phaseDir);
+    const counted = scan.summaryFiles;
+    // The walk does not follow a linked `plans` folder, so its names are added here.
+    const named = tree.files.concat(nestedNames.map((name) => `plans/${name}`))
+        .filter((file) => planScanMod.isNamedAsSummary(file));
+    const files = [...new Set([...counted, ...named])];
+    return {
+        files,
+        uncounted: files.filter((file) => !counted.includes(file)),
+        instances: files.map((file) => removalFileInstance(phaseDir, file)),
+    };
+}
+/** A path under the project as a message names it. */
+function shownPath(ctx, target) {
+    return quotedName(toPosixPath(node_path_1.default.relative(ctx.projectRoot, target)));
+}
+/** #7521: a path that would fail the removal half way, refused before anything changes. */
+function refuseBlockedPath(ctx, targetPhase, { blocked, how, code }) {
+    error(`Phase ${targetPhase}: ${shownPath(ctx, blocked)} ${how} (${code}). Nothing was changed. Restore access to it, then retry.`);
+}
+/**
+ * `readModifyWriteStateMd` for a caller that already holds the STATE.md lock, which is not re-entrant:
+ * the same composition `phase complete` runs under `withStateLock`.
+ */
+function rewriteStateUnderLock(ctx, statePath, transform) {
+    const before = (0, shell_command_projection_cjs_1.platformReadBytesSync)(statePath);
+    const content = before?.toString('utf-8') ?? '';
+    const modified = transform(content);
+    if (modified === content)
+        return false;
+    const synced = syncAndPreserveStateMd(content, modified, statePath, ctx, {
+        resync: true,
+        deriveProgressKeys: false,
+        explicitProgressField: false,
+    });
+    try {
+        (0, shell_command_projection_cjs_1.platformWriteSync)(statePath, synced, { atomic: true });
+    }
+    catch (err) {
+        // A rename that took effect and then threw: the file is written.
+        const now = (0, shell_command_projection_cjs_1.platformReadBytesSync)(statePath);
+        if (before === null || now === null || now.equals(before))
+            throw err;
+    }
+    return true;
+}
+/**
+ * #7521: `phase remove` holds the planning and STATE.md locks, taken in that order as `phase complete`
+ * takes them, from its first look at the disk to its last rewrite, so what it refuses over is what it
+ * changes, and a busy lock is a refusal with nothing changed. The delete runs after both are released.
+ */
 function cmdPhaseRemove(ctx, targetPhase, options, raw) {
+    const calledAt = Date.now();
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseRemove');
-    const cwd = ctx.projectRoot;
+    const startedAt = options?.startedAt ?? calledAt;
     if (!targetPhase)
         error('phase number required for phase remove');
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
-    const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+    const planning = planningDir(ctx);
+    const roadmapPath = node_path_1.default.join(planning, 'ROADMAP.md');
     if (!node_fs_1.default.existsSync(roadmapPath))
         error('ROADMAP.md not found');
+    // #7521: both are read and rewritten. A folder under either name fails that half way, and a FIFO
+    // there makes the read wait for a writer. A link to a regular file is a regular file.
+    for (const file of [roadmapPath, node_path_1.default.join(planning, 'STATE.md')]) {
+        const stats = node_fs_1.default.statSync(file, { throwIfNoEntry: false });
+        if (stats === undefined || stats.isFile())
+            continue;
+        const what = stats.isDirectory() ? 'a folder, not a file' : 'not a regular file';
+        error(`Phase ${targetPhase}: ${shownPath(ctx, file)} is ${what}. Nothing was changed.`);
+    }
+    // The lock, the set-aside folder and the rewritten ROADMAP.md and STATE.md are new entries there.
+    const unchangeable = accessBlock(planning, CHANGE_ENTRIES, 'cannot be changed');
+    if (unchangeable)
+        refuseBlockedPath(ctx, targetPhase, unchangeable);
+    const statePath = node_path_1.default.join(planning, 'STATE.md');
+    let removal = null;
+    try {
+        removal = withPlanningLock(ctx, () => withStateLock(statePath, () => {
+            const done = removePhaseFromPlanning(ctx, targetPhase, { ...options, startedAt }, raw);
+            if (done !== null)
+                stampRemoval(planning);
+            return done;
+        }));
+    }
+    catch (err) {
+        // Only taking the STATE.md lock can run out of a lock budget here. A planning lock that cannot be taken
+        // says why itself, as under `phase add`.
+        if (err.lockBudgetExceeded !== true)
+            throw err;
+        error(`Phase ${targetPhase}: ${shownPath(ctx, `${statePath}.lock`)} is held by another process. Nothing was changed. Retry when it is free.`);
+    }
+    if (removal === null)
+        return;
+    const leftBehind = removal.setAside === null ? null
+        : deleteSetAsideFolder(ctx, targetPhase, removal.setAside, removal.summaries, removal.pending);
+    let { copyLeft } = removal;
+    if (removal.pending !== null) {
+        const { copy, record } = removal.pending;
+        if (leftBehind === null) {
+            copyLeft = removeRemovalFiles(ctx, targetPhase, copy, record);
+        }
+        else if (leftBehind.code !== undefined) {
+            for (const file of [copy, record])
+                (0, git_info_exclude_cjs_1.excludeFromGit)(node_path_1.default.dirname(file), node_path_1.default.basename(file));
+        }
+    }
+    const { removed, directory_deleted, ...changes } = removal.report;
+    const left = {
+        ...(leftBehind ? { directory_left_behind: leftBehind } : {}),
+        ...(copyLeft ? { roadmap_copy_left_behind: copyLeft } : {}),
+    };
+    output({ removed, directory_deleted, ...left, ...changes }, raw);
+    // #3227: unconditional here because the ROADMAP.md rewrite above always runs before this line is
+    // reached; every refusal path (bad target, missing ROADMAP.md, --force-required, renumber failure)
+    // exits via `error()`, and the ambiguous-match case returns earlier without touching any file.
+    publishStateContract(ctx);
+}
+/**
+ * #7521: the delete is last. The phase is already removed, so a folder that stays is reported, not
+ * refused. A summary written or rewritten since the check stops the delete. A folder that only could not be deleted
+ * is excluded from git, so a command that commits all of `.planning/` does not bring the removed phase
+ * back; one that holds an unseen summary is left for git to offer.
+ */
+function deleteSetAsideFolder(ctx, targetPhase, setAside, seen, pending) {
+    const relative = (target) => toPosixPath(node_path_1.default.relative(ctx.projectRoot, target));
+    const shown = relative(setAside);
+    const [parent, name] = [node_path_1.default.dirname(setAside), node_path_1.default.basename(setAside)];
+    // A folder that kept its unfinished name still counts as one, and the ROADMAP.md copy and the record stay with it.
+    const kept = pending === null ? [] : [pending.copy, pending.record].map(relative);
+    const stays = pending === null ? {} : { kept };
+    const blocking = pending === null ? ''
+        : ` \`phase remove\` refuses while it is there. ${kept.map(quotedName).join(' and ')} stay with it: delete them too.`;
+    const warn = (what, ignored) => {
+        const unhidden = ignored ? '' : ' git does not ignore that folder.';
+        process.stderr.write(`Warning: phase ${targetPhase} is removed, but ${what}${unhidden}${blocking}\n`);
+    };
+    const now = summaryFilesAtRisk(setAside);
+    if ('files' in now && now.instances.some((instance) => !seen.includes(instance))) {
+        const ignored = (0, git_info_exclude_cjs_1.isIgnoredByGit)(parent, name);
+        warn(`${quotedName(shown)} was not deleted: a summary was written into it after the check. Move what you need out of it, then delete it by hand.`, ignored);
+        return { path: shown, reason: 'summary_written_after_check', git_ignored: ignored, ...stays };
+    }
+    try {
+        node_fs_1.default.rmSync(setAside, { recursive: true, force: true });
+        return null;
+    }
+    catch (err) {
+        const code = codeOf(err);
+        (0, git_info_exclude_cjs_1.excludeFromGit)(parent, name);
+        const ignored = (0, git_info_exclude_cjs_1.isIgnoredByGit)(parent, name);
+        warn(`${quotedName(shown)} could not be deleted (${code}). Delete it by hand.`, ignored);
+        return { path: shown, code, git_ignored: ignored, ...stays };
+    }
+}
+/**
+ * #7521: everything `phase remove` checks and changes under the planning lock. Returns null when the
+ * phase number names more than one folder, after reporting that and changing nothing.
+ */
+function removePhaseFromPlanning(ctx, targetPhase, options, raw) {
+    const planning = planningDir(ctx);
+    const roadmapPath = node_path_1.default.join(planning, 'ROADMAP.md');
+    const phasesDir = node_path_1.default.join(planning, 'phases');
+    const statePath = node_path_1.default.join(planning, 'STATE.md');
     const force = options.force || false;
-    const removeConvention = resolvePhaseIdConvention(cwd);
+    const shown = (target) => shownPath(ctx, target);
+    const refuseBlocked = (block) => refuseBlockedPath(ctx, targetPhase, block);
+    // #7521: while an earlier removal is unfinished, a number may name another phase than it did, so
+    // the same command could delete the next one. `--force` does not pass this.
+    const unfinished = [planning, phasesDir].flatMap((dir) => {
+        try {
+            return node_fs_1.default.readdirSync(dir).filter((name) => name.startsWith(UNFINISHED)).map((name) => node_path_1.default.join(dir, name));
+        }
+        catch (err) {
+            // A phases folder that cannot be listed is refused below, with its own message.
+            if (dir === planning)
+                refuseBlocked({ blocked: dir, how: 'could not be listed', code: codeOf(err) });
+            return [];
+        }
+    });
+    if (unfinished.length > 0) {
+        const names = unfinished.map((target) => toPosixPath(node_path_1.default.relative(ctx.projectRoot, target)));
+        error(`Phase ${targetPhase}: an earlier removal did not finish and left ${phaseLocatorMod.unfinishedRemovalList(names)}. `
+            + 'Later phases may already carry new numbers. Nothing was changed. Do not commit what is named. '
+            + phaseLocatorMod.unfinishedRemovalAdvice(planning, names));
+    }
+    // #7521: an unlisted phases folder reads as one with no phases, so the ROADMAP entry would be
+    // dropped while its folder stayed. Only a phases folder that is not there is empty.
+    let phaseEntries = [];
+    const listing = lookupPhaseInDir(phasesDir, null, {
+        candidates: (entries) => {
+            phaseEntries = entries;
+            return [];
+        },
+    });
+    const readError = listing.readError;
+    if (readError && readError.code !== 'ENOENT') {
+        error(`Cannot remove phase ${targetPhase}: ${shown(phasesDir)} could not be listed (${readError.code}), `
+            + 'so its phase folders are not known. Restore access to it, then retry.');
+    }
+    // A link that leads nowhere reads as missing too.
+    if (readError && node_fs_1.default.lstatSync(phasesDir, { throwIfNoEntry: false }) !== undefined) {
+        error(`Cannot remove phase ${targetPhase}: ${shown(phasesDir)} is a link that leads nowhere. Nothing was changed. Repair it, then retry.`);
+    }
+    // #7521: the same number may name another phase than it did when this command was typed.
+    const changed = changedSinceStart(ctx, planning, options.startedAt);
+    if (changed !== null)
+        error(`Phase ${targetPhase}: ${changed}`);
+    const removeConvention = resolvePhaseIdConvention(ctx);
     const removeContext = removeConvention === 'bracket'
         ? bracketWriteContext(ctx, loadConfig(ctx))
         : null;
@@ -4721,6 +5566,8 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
         removedInt = parseInt(normalized, 10);
         removedSubphase = isDecimal ? parseInt(normalized.split('.')[1], 10) : undefined;
     }
+    // #6643: a milestone-prefixed `M-NN` removal renumbers no directory (milestoneRemovalTargetId).
+    const milestoneRemoval = milestoneRemovalTargetId(targetPhase, isDecimal, false, removeConvention) !== null;
     const subdirs = readSubdirectories(phasesDir, true);
     // #2237/#2528: every other resolution path refuses to choose between multiple
     // directories claiming one phase number. This one is the DESTRUCTIVE path, so
@@ -4731,9 +5578,36 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
         ? bracketIdsInContext(phasesDir, removeContext).map(({ dir }) => dir)
         : subdirs;
     const directoryContext = phaseDirectoryOptions(ctx);
-    let { matches: phaseDirMatches } = matchPhaseDirs(candidateDirs, removeConvention === 'bracket' ? normalized : phaseLookupQuery(targetPhase, directoryContext), removeConvention === 'bracket' ? 'bracket' : undefined, undefined, directoryContext);
+    // One pass, no bracket context, over the names listed above.
+    const dirQuery = {
+        normalized: removeConvention === 'bracket' ? normalized : phaseLookupQuery(targetPhase, directoryContext),
+        legacyNormalized: undefined,
+        convention: removeConvention === 'bracket' ? 'bracket' : undefined,
+        bracketContext: undefined,
+    };
+    const hasRequestedSlug = (dir) => requestedSlug === undefined || bracketDirSlug(dir, parsePhaseId(dir)) === requestedSlug;
+    // #7521: a linked phase folder is listed as no folder, so only its ROADMAP entry would be removed.
+    const links = phaseEntries
+        .filter((entry) => entry.isSymbolicLink() && isFolderLink(node_path_1.default.join(phasesDir, entry.name)))
+        .map((entry) => entry.name);
+    const linkedMatches = lookupPhaseInDir(phasesDir, dirQuery, {
+        directoryContext,
+        candidates: removeContext ? bracketIdsAmong(links, removeContext).map(({ dir }) => dir) : links,
+    }).matches.filter(hasRequestedSlug);
+    const refuseLinkedMatches = () => {
+        if (linkedMatches.length === 0)
+            return;
+        const named = quotedNameList(linkedMatches.map((dir) => toPosixPath(node_path_1.default.relative(ctx.projectRoot, node_path_1.default.join(phasesDir, dir)))));
+        error(`Cannot remove phase ${targetPhase}: ${named} is a link, not a phase folder. `
+            + 'Nothing was changed. Remove the link by hand, then retry.');
+    };
+    let { matches: phaseDirMatches } = lookupPhaseInDir(phasesDir, dirQuery, { directoryContext, candidates: candidateDirs });
+    // Beside a folder of the same number, a link may be what a later folder would be renamed onto:
+    // the destination checks below say that, so they answer first.
+    if (phaseDirMatches.filter(hasRequestedSlug).length === 0)
+        refuseLinkedMatches();
     if (removeContext && requestedSlug !== undefined) {
-        phaseDirMatches = phaseDirMatches.filter((dir) => bracketDirSlug(dir, parsePhaseId(dir)) === requestedSlug);
+        phaseDirMatches = phaseDirMatches.filter(hasRequestedSlug);
         if (phaseDirMatches.length !== 1) {
             error(`Cannot remove ${targetPhase}: its slug does not exactly match a directory for phase ${normalized}.`, ERROR_REASON.USAGE);
         }
@@ -4747,7 +5621,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
         return dir === targetPhase || (owners.includes(targetPhase) && (!uniqueCustomTarget || dir === phaseDirMatches[0]));
     });
     // The numeric renumbering set comes from the renamers' own selector.
-    const renumbered = removeContext || isCustomPhaseId(targetPhase) ? [] : (isDecimal
+    const renumbered = removeContext || isCustomPhaseId(targetPhase) || milestoneRemoval ? [] : (isDecimal
         ? selectDecimalRenames(subdirs, parseInt(normalized.split('.')[0], 10), parseInt(normalized.split('.')[1], 10), directoryContext)
         : selectIntegerRenames(subdirs, parseInt(normalized, 10), directoryContext)).map(item => item.dir);
     assertUnambiguousCustomDirectories([...new Set([...mutationCandidates, ...renumbered])], directoryContext);
@@ -4766,7 +5640,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
             roadmap_updated: false,
             state_updated: false,
         }, raw);
-        return;
+        return null;
     }
     const targetDir = phaseDirMatches[0] || null;
     const customTarget = targetDir !== null && (directoryContext.directoryIds?.[targetDir] !== undefined
@@ -4793,14 +5667,28 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
                 + `${renderPhaseId(targetId)}${directoryPrefix} before removing this phase.`);
         }
     }
-    if (targetDir && !force) {
-        // #3183: canonical summary set (root+nested) from the single owner —
-        // a root-only readdirSync filter left nested (#3139 layout) summaries
-        // invisible, letting a phase with completed nested work be deleted
-        // without --force.
-        const summaryCount = scanPhasePlans(node_path_1.default.join(phasesDir, targetDir)).summaryFiles.length;
-        if (summaryCount > 0) {
-            error(`Phase ${targetPhase} has ${summaryCount} executed plan(s). Use --force to remove anyway.`);
+    let checkedSummaries = [];
+    if (targetDir) {
+        const summaries = summaryFilesAtRisk(node_path_1.default.join(phasesDir, targetDir));
+        if ('files' in summaries)
+            checkedSummaries = summaries.instances;
+        if ('blocked' in summaries) {
+            refuseBlocked(summaries);
+        }
+        else if (!force) {
+            if ('broken' in summaries) {
+                error(`Phase ${targetPhase}: ${shown(summaries.broken)} ${summaries.problem}, so no summaries can be read `
+                    + 'from it. Repair it, or use --force to remove anyway.');
+            }
+            else if (summaries.files.length > 0) {
+                // Only the summaries the scan counts are called executed plans; a name alone says no more than it does.
+                const executed = summaries.files.length - summaries.uncounted.length;
+                const byName = quotedNameList(summaries.uncounted);
+                const named = `with "summary" in their name may record finished work: ${byName}.`;
+                error(executed > 0
+                    ? `Phase ${targetPhase} has ${executed} executed plan(s). Use --force to remove anyway.${byName ? ` Files ${named}` : ''}`
+                    : `Phase ${targetPhase}: files ${named} Use --force to remove anyway.`);
+            }
         }
     }
     // #4304: compute the ONE renumber mapping shared by the disk
@@ -4810,7 +5698,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
     // scan finds). Both consumers below apply this exact mapping so they
     // cannot independently diverge on a decimal sub-phase identity.
     const preRemovalRanges = roadmapContentBeforeRemoval
-        ? currentMilestoneRawRanges(roadmapContentBeforeRemoval, cwd, 'bracket')
+        ? currentMilestoneRawRanges(roadmapContentBeforeRemoval, ctx, 'bracket')
         : null;
     // #4304: refuse before any mutation when the target's own
     // heading/checklist line lives entirely OUTSIDE the milestone window the
@@ -4879,6 +5767,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
                 + 'Convert each to its bracket spelling, then retry.');
         }
     }
+    let bracketTitle = null;
     if (removeContext) {
         const targetId = bracketPhaseId(removeContext, removedInt, removedSubphase);
         const unrepresentable = unrepresentableBracketIdsAffectedByRemoval(roadmapContentBeforeRemoval, preRemovalRanges, removedInt, removedSubphase);
@@ -4889,6 +5778,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
                 + 'Renumber or remove them first, then retry.');
         }
         const plan = planBracketRoadmapRemoval(roadmapContentBeforeRemoval, targetId, bracketMapping, ctx);
+        bracketTitle = plan.targetTitle;
         if (plan.survivingTargetRows.length > 0) {
             error(`Cannot remove phase ${normalized}: ROADMAP.md has table row(s) keyed by ${renderPhaseId(targetId)} `
                 + `outside the milestone's own Progress tables (${plan.survivingTargetRows.map((row) => JSON.stringify(row.trim())).join(', ')}). `
@@ -4920,13 +5810,177 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
     // rebuild scans (`statePhaseDirsToScan`: milestone-scoped, deduped), so a
     // survivor OUTSIDE that set — another milestone's phase directory — does not
     // block the remove.
-    if (node_fs_1.default.existsSync(node_path_1.default.join(planningDir(cwd), 'STATE.md'))) {
-        const survivorStatusError = findVerificationStatusError(stateMod.statePhaseDirsToScan(ctx).filter((d) => d !== targetDir).map((d) => node_path_1.default.join(phasesDir, d)), { convention: resolvePhaseIdConvention(cwd) });
+    if (node_fs_1.default.existsSync(node_path_1.default.join(planningDir(ctx), 'STATE.md'))) {
+        const survivorStatusError = findVerificationStatusError(stateMod.statePhaseDirsToScan(ctx).filter((d) => d !== targetDir).map((d) => node_path_1.default.join(phasesDir, d)), { convention: resolvePhaseIdConvention(ctx) });
         if (survivorStatusError)
             throw survivorStatusError;
     }
-    if (targetDir)
-        node_fs_1.default.rmSync(node_path_1.default.join(phasesDir, targetDir), { recursive: true, force: true });
+    // #6643: plan every directory rename before the first delete, so a destination the renumbering cannot take
+    // (a directory or file already there, or two sources onto one name) refuses with the planning tree untouched.
+    // Each entry says which files inside the folder the renumbering renames.
+    const renamePlan = removeContext || customTarget || milestoneRemoval ? [] : isDecimal
+        ? selectDecimalRenames(subdirs, parseInt(normalized.split('.')[0], 10), parseInt(normalized.split('.')[1], 10), directoryContext)
+            .map((item) => ({
+            from: item.dir,
+            to: decimalRenameDirName(item),
+            renames: (file) => file.includes(`${parseInt(normalized.split('.')[0], 10)}.${item.oldDecimal}`),
+        }))
+        : selectIntegerRenames(subdirs, parseInt(normalized, 10), directoryContext)
+            .map((item) => ({ from: item.dir, to: integerRenameDirName(item), renames: (file) => integerArtifactPrefix(item, file) !== null }));
+    // #7521: the renames pass over a linked phase folder, so it would keep a number that is no longer its own.
+    let renumberedLinks = [];
+    if (removeContext) {
+        renumberedLinks = bracketIdsAmong(links, removeContext)
+            .filter(({ id }) => bracketRemovalRenumbers(Number(id.phase), id.subphase === undefined ? undefined : Number(id.subphase), removedInt, removedSubphase))
+            .map(({ dir }) => dir);
+    }
+    else if (!customTarget && !milestoneRemoval) {
+        renumberedLinks = (isDecimal
+            ? selectDecimalRenames(links, parseInt(normalized.split('.')[0], 10), parseInt(normalized.split('.')[1], 10), directoryContext)
+            : selectIntegerRenames(links, parseInt(normalized, 10), directoryContext)).map(({ dir }) => dir);
+    }
+    if (renumberedLinks.length > 0) {
+        const named = quotedNameList(renumberedLinks.map((dir) => toPosixPath(node_path_1.default.relative(ctx.projectRoot, node_path_1.default.join(phasesDir, dir)))));
+        error(`Cannot remove phase ${targetPhase}: the removal renumbers ${named}, and a link keeps its old number. `
+            + 'Nothing was changed. Move the folder it points to into its place, or remove the link by hand, then retry.');
+    }
+    assertRenamesCollisionFree(phasesDir, subdirs, targetDir, renamePlan);
+    refuseLinkedMatches();
+    // #7521: whatever the delete, the renames or the rewrites would fail on is refused before the first of them.
+    const toRenumber = removeContext
+        ? bracketRenameCandidates(phasesDir, removeContext, bracketMapping).map(({ item, newDirName }) => {
+            const token = bracketArtifactToken(item.id);
+            return { from: item.dir, to: newDirName, renames: (file) => isBracketArtifact(token, file) };
+        })
+        : renamePlan;
+    // A renumbered folder must be listable, and changeable only when a file inside it is renamed too.
+    for (const { from, renames } of toRenumber) {
+        const dir = node_path_1.default.join(phasesDir, from);
+        let names = [];
+        try {
+            names = node_fs_1.default.readdirSync(dir);
+        }
+        catch (err) {
+            if (codeOf(err) !== 'ENOENT')
+                refuseBlocked({ blocked: dir, how: 'could not be listed', code: codeOf(err) });
+        }
+        const block = names.some(renames) ? accessBlock(dir, CHANGE_ENTRIES, 'cannot be changed') : null;
+        if (block)
+            refuseBlocked(block);
+    }
+    const blockedPath = [
+        targetDir || toRenumber.length > 0 ? accessBlock(phasesDir, CHANGE_ENTRIES, 'cannot be changed') : null,
+        accessBlock(roadmapPath, node_fs_1.default.constants.R_OK, 'cannot be read'),
+        accessBlock(statePath, node_fs_1.default.constants.R_OK, 'cannot be read'),
+    ].find((block) => block !== null);
+    if (blockedPath)
+        refuseBlocked(blockedPath);
+    // What a failed step is taken back from. STATE.md is written last, and atomically, so a write of it
+    // that fails leaves its bytes as they were. A copy of ROADMAP.md is put in `.planning/` before the
+    // first rename, so restoring it is one rename that needs no space, and after a kill the bytes from
+    // before are there. Beside it, a record of what is about to be done tells the cases of a kill apart.
+    const backup = node_path_1.default.join(planning, phaseLocatorMod.UNFINISHED_REMOVAL_ROADMAP);
+    const recordPath = node_path_1.default.join(planning, phaseLocatorMod.UNFINISHED_REMOVAL_RECORD);
+    // The id the ROADMAP.md entry of a numbered or custom phase is found by.
+    const roadmapId = directoryContext.directoryIds?.[targetDir ?? '']
+        ?? (targetDir ? phaseIdMod.customDirectoryCandidates(targetDir, directoryContext)[0] : undefined)
+        ?? targetPhase;
+    const roadmapEntry = node_fs_1.default.lstatSync(roadmapPath);
+    const roadmapLink = roadmapEntry.isSymbolicLink() ? node_fs_1.default.readlinkSync(roadmapPath) : null;
+    const roadmapBefore = node_fs_1.default.readFileSync(roadmapPath);
+    const rewrite = { path: roadmapPath, backup, link: roadmapLink, before: roadmapBefore, written: roadmapBefore };
+    const moved = [];
+    const move = (from, to) => {
+        try {
+            (0, shell_command_projection_cjs_1.retryRenameSync)(from, to);
+        }
+        catch (err) {
+            if (renameTookEffect(from, to))
+                moved.push({ from, to });
+            throw err;
+        }
+        moved.push({ from, to });
+    };
+    // #7521: the marker: the phase's folder under its unfinished name, or an empty folder for a phase
+    // that has none. It is there from here to the last rewrite.
+    const aside = { from: targetDir ? node_path_1.default.join(phasesDir, targetDir) : null, to: null };
+    const record = {
+        version: 1,
+        phase: removeContext ? renderPhaseId(bracketPhaseId(removeContext, removedInt, removedSubphase)) : targetPhase,
+        title: removeContext ? bracketTitle : roadmapParserMod.getRoadmapPhaseInternal(ctx, roadmapId)?.phase_name ?? null,
+        renames: toRenumber.map(({ from, to }) => [from, to]),
+        before: phaseLocatorMod.removalHash(roadmapBefore),
+    };
+    const mode = node_fs_1.default.statSync(roadmapPath).mode & 0o777;
+    const saveRecord = () => (0, shell_command_projection_cjs_1.platformRestoreFileSync)(recordPath, phaseLocatorMod.removalRecordBytes(record), { mode });
+    const giveUp = (target, what, code) => {
+        deleteRemovalFiles(ctx, backup, recordPath);
+        error(`Phase ${targetPhase}: ${shown(target)} ${what} (${code}). Nothing was changed. Restore access to it, then retry.`);
+    };
+    // The record first: whatever is cut from here on, there is one to read.
+    try {
+        saveRecord();
+    }
+    catch (err) {
+        giveUp(recordPath, 'could not be written', codeOf(err));
+    }
+    try {
+        (0, shell_command_projection_cjs_1.platformRestoreFileSync)(backup, roadmapBefore, { mode });
+    }
+    catch (err) {
+        giveUp(backup, 'could not be written', codeOf(err));
+    }
+    if (aside.from !== null) {
+        const result = setFolderAside(aside.from, [planning, phasesDir]);
+        if ('aside' in result)
+            aside.to = result.aside;
+        else
+            giveUp(aside.from, 'could not be renamed', result.code);
+    }
+    else {
+        const marker = node_path_1.default.join(planning, `${UNFINISHED}phase-${normalized.replace(/[^A-Za-z0-9.-]/g, '-')}`);
+        try {
+            (0, shell_command_projection_cjs_1.platformEnsureDir)(planning);
+            node_fs_1.default.mkdirSync(marker);
+            aside.to = marker;
+        }
+        catch (err) {
+            giveUp(marker, 'could not be created', codeOf(err));
+        }
+    }
+    let step = `Failed to renumber phase directories after removing phase ${targetPhase}`;
+    /** #7521: a failed step is undone; only when the undo fails does the command stop part way. */
+    const abandon = (failure) => {
+        const why = `${step}: ${planScanMod.printableName(failure instanceof Error ? failure.message : String(failure))}.`;
+        const { roadmapRestored, complete } = undoRemoval(rewrite, moved, aside);
+        if (complete) {
+            const copy = deleteRemovalFiles(ctx, backup, recordPath);
+            return error(`${why} Nothing was changed.${copy ? ` ${roadmapCopyNotice(copy)}` : ''}`);
+        }
+        const renamed = moved.map(({ from, to }) => `${shown(to)} is still renamed from ${shown(from)}`);
+        const asideIs = (at) => (aside.from === null
+            ? `${shown(at)} marks the unfinished removal`
+            : `the removed phase's folder is at ${shown(at)}${(0, git_info_exclude_cjs_1.isIgnoredByGit)(node_path_1.default.dirname(at), node_path_1.default.basename(at)) ? '' : ', and git does not ignore that folder'}`);
+        const left = [
+            ...(roadmapRestored ? [] : [
+                `${shown(roadmapPath)} was not restored`
+                    + (node_fs_1.default.existsSync(backup) ? ` (its bytes from before are in ${shown(backup)})` : ''),
+            ]),
+            ...renamed.slice(0, 5),
+            ...(renamed.length > 5 ? [`${renamed.length - 5} more renames were not taken back`] : []),
+            ...(aside.to === null ? [] : [asideIs(aside.to)]),
+        ];
+        return error(`${why} The removal stopped part way and could not be undone: ${left.join('; ')}. `
+            + 'Do not run this command again until that is put right: later phases may already carry new numbers.');
+    };
+    const attempt = (change) => {
+        try {
+            return change();
+        }
+        catch (e) {
+            return abandon(e);
+        }
+    };
     let renamedDirs = [];
     let renamedFiles = [];
     let renamedFileCollisions = [];
@@ -4935,45 +5989,43 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
             // #4304: reuse the SAME removedInt/removedSubphase validated
             // above (before deletion) instead of re-deriving from `normalized`,
             // which is NaN for a qualified id like `CK.02-02`.
-            const renamed = renameBracketPhases(phasesDir, removeContext, bracketMapping);
+            const renamed = renameBracketPhases(phasesDir, removeContext, bracketMapping, move);
             renamedDirs = renamed.renamedDirs;
             renamedFiles = renamed.renamedFiles;
             renamedFileCollisions = renamed.renamedFileCollisions;
         }
         else if (!customTarget && isDecimal) {
-            const renamed = renameDecimalPhases(phasesDir, parseInt(normalized.split('.')[0], 10), parseInt(normalized.split('.')[1], 10), directoryContext);
+            const renamed = renameDecimalPhases(phasesDir, parseInt(normalized.split('.')[0], 10), parseInt(normalized.split('.')[1], 10), directoryContext, move);
             renamedDirs = renamed.renamedDirs;
             renamedFiles = renamed.renamedFiles;
+            renamedFileCollisions = renamed.renamedFileCollisions;
         }
-        else if (!customTarget) {
-            const renamed = renameIntegerPhases(phasesDir, parseInt(normalized, 10), directoryContext);
+        else if (!customTarget && !milestoneRemoval) {
+            const renamed = renameIntegerPhases(phasesDir, parseInt(normalized, 10), directoryContext, move);
             renamedDirs = renamed.renamedDirs;
             renamedFiles = renamed.renamedFiles;
             renamedFileCollisions = renamed.renamedFileCollisions;
         }
     }
     catch (e) {
-        // #2245 audit (was ERROR-HIDING): renameDecimalPhases/renameIntegerPhases
-        // rename subsequent phase directories ON DISK one at a time — a mid-loop
-        // failure leaves SOME directories already renumbered and others not, with
-        // no way to recover which (the callee's own renamedDirs/renamedFiles never
-        // reach this scope when it throws). Silently swallowing this and falling
-        // through to updateRoadmapAfterPhaseRemoval below used to rewrite
-        // ROADMAP.md's phase numbers assuming the ENTIRE renumbering succeeded,
-        // permanently desyncing ROADMAP.md from the actual (partially-renamed)
-        // on-disk directory names. Surface loud instead of compounding it.
-        const msg = e instanceof Error ? e.message : String(e);
-        error(`Failed to renumber phase directories after removing phase ${targetPhase}: ${msg}`);
+        // #2245 audit (was ERROR-HIDING): the renames run ON DISK one at a time, so a mid-loop
+        // failure leaves SOME directories renumbered and others not. Falling through to the ROADMAP
+        // rewrite would number it as if ALL of them were. `moved` holds what was renamed, for the undo.
+        abandon(e);
     }
-    const bracketRoadmapRewrite = removeContext
-        ? updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedSubphase, removeContext, bracketMapping, ctx)
-        : null;
-    const roadmapUpdated = bracketRoadmapRewrite
-        ? bracketRoadmapRewrite.updated
-        : updateRoadmapAfterPhaseRemoval(roadmapPath, directoryContext.directoryIds?.[targetDir ?? '']
-            ?? (targetDir ? phaseIdMod.customDirectoryCandidates(targetDir, directoryContext)[0] : undefined)
-            ?? targetPhase, isDecimal, parseInt(normalized, 10), ctx, customTarget, stableIds);
-    const statePath = node_path_1.default.join(planningDir(cwd), 'STATE.md');
+    step = `Failed to remove phase ${targetPhase}`;
+    const beforeRoadmapWrite = (text) => {
+        rewrite.written = Buffer.from(text);
+        record.after = phaseLocatorMod.removalHash(rewrite.written);
+        saveRecord();
+    };
+    const bracketRoadmapRewrite = attempt(() => (removeContext
+        ? updateRoadmapAfterBracketPhaseRemoval(roadmapPath, removedInt, removedSubphase, removeContext, bracketMapping, ctx, beforeRoadmapWrite)
+        : null));
+    const progressWarnings = [];
+    const roadmapRewritten = bracketRoadmapRewrite
+        ?? attempt(() => updateRoadmapAfterPhaseRemoval(roadmapPath, roadmapId, isDecimal, parseInt(normalized, 10), ctx, customTarget, stableIds, progressWarnings, beforeRoadmapWrite));
+    const roadmapUpdated = roadmapRewritten.updated;
     let stateUpdated = false;
     if (node_fs_1.default.existsSync(statePath)) {
         // #2640: report whether STATE.md content actually changed, not just file
@@ -4982,7 +6034,7 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
         // (#948) doesn't skip the frontmatter resync — without that, the
         // progress.* frontmatter block stays stale when the body has no
         // 'Total Phases:' or 'of N' phrase.
-        stateUpdated = readModifyWriteStateMd(statePath, (stateContent) => {
+        stateUpdated = attempt(() => rewriteStateUnderLock(ctx, statePath, (stateContent) => {
             let modified = stateContent;
             const totalRaw = stateExtractField(modified, 'Total Phases');
             if (totalRaw) {
@@ -4995,6 +6047,15 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
             const ofMatch = modified.match(/(\bof\s+)(\d+)(\s*(?:\(|phases?))/i);
             if (ofMatch) {
                 modified = modified.replace(/(\bof\s+)(\d+)(\s*(?:\(|phases?))/i, `$1${Math.max(0, parseInt(ofMatch[2], 10) - 1)}$3`);
+            }
+            // #7521: the position line may give its total with neither `(` nor `phases` after it, which the
+            // match above does not take, so it never counts this line a second time.
+            for (const field of ['Current Phase', 'Phase']) {
+                const position = /^(\S+\s+of\s+)(\d+)(?!\.?\d|\s*(?:\(|phases?))(.*)$/i.exec(stateExtractField(modified, field) ?? '');
+                if (!position)
+                    continue;
+                const [, head, total, tail] = position;
+                modified = stateReplaceField(modified, field, `${head}${Math.max(0, parseInt(total, 10) - 1)}${tail}`) || modified;
             }
             // #2640: if neither body field was found, the transform is a no-op.
             // readModifyWriteStateMd's no-op guard (#948) would then skip the
@@ -5037,33 +6098,57 @@ function cmdPhaseRemove(ctx, targetPhase, options, raw) {
                 }
             }
             return modified;
-        }, ctx);
+        }));
     }
-    output({
-        removed: targetPhase,
-        directory_deleted: targetDir,
-        renamed_directories: renamedDirs,
-        renamed_files: renamedFiles,
-        renamed_file_collisions: renamedFileCollisions,
-        // #3685: mirror requirementsUpdated's diff-tracking contract — true only
-        // when updateRoadmapAfterPhaseRemoval's content diff detected a real
-        // change, not hardcoded regardless of whether ROADMAP.md's content
-        // actually changed.
-        roadmap_updated: roadmapUpdated,
-        ...(bracketRoadmapRewrite
-            ? {
-                roadmap_lines_rewritten: bracketRoadmapRewrite.roadmapLinesRewritten,
-                references_left_untouched: bracketRoadmapRewrite.referencesLeftUntouched,
-            }
-            : {}),
-        state_updated: stateUpdated,
-    }, raw);
-    // #3227: unconditional here because `updateRoadmapAfterPhaseRemoval` above
-    // always rewrites ROADMAP.md before this line is reached; every refusal path
-    // (bad target, missing ROADMAP.md, --force-required, renumber failure) exits
-    // via `error()`, and the ambiguous-match case exits via an earlier `return`
-    // before any file is touched.
-    publishStateContract(ctx);
+    // #7521: ROADMAP.md and STATE.md are written, and the record says so: a later refusal needs that where
+    // ROADMAP.md reads the same before and after. A record that cannot be rewritten does not undo a removal
+    // that is complete.
+    record.stage = 'written';
+    try {
+        saveRecord();
+    }
+    catch { /* it is deleted below */ }
+    // The marker gets its finished name, so it stops counting as unfinished. Should that rename fail, the
+    // removal is complete all the same: the folder is deleted under this name. Then the copy and the record go.
+    let setAside = aside.to;
+    const finished = node_path_1.default.join(node_path_1.default.dirname(setAside), `.removed-${node_path_1.default.basename(setAside).slice(UNFINISHED.length)}-${node_crypto_1.default.randomBytes(4).toString('hex')}`);
+    try {
+        (0, shell_command_projection_cjs_1.retryRenameSync)(setAside, finished);
+        setAside = finished;
+    }
+    catch {
+        if (renameTookEffect(setAside, finished))
+            setAside = finished;
+    }
+    // A folder that kept its unfinished name still counts as one, so the record stays until it is gone.
+    const pending = node_path_1.default.basename(setAside).startsWith(UNFINISHED) ? { copy: backup, record: recordPath } : null;
+    const copyLeft = pending === null ? removeRemovalFiles(ctx, targetPhase, backup, recordPath) : null;
+    return {
+        setAside,
+        summaries: checkedSummaries,
+        copyLeft,
+        pending,
+        report: {
+            removed: targetPhase,
+            directory_deleted: targetDir,
+            renamed_directories: renamedDirs,
+            renamed_files: renamedFiles,
+            renamed_file_collisions: renamedFileCollisions,
+            // #3685: mirror requirementsUpdated's diff-tracking contract — true only
+            // when updateRoadmapAfterPhaseRemoval's content diff detected a real
+            // change, not hardcoded regardless of whether ROADMAP.md's content
+            // actually changed.
+            roadmap_updated: roadmapUpdated,
+            ...(bracketRoadmapRewrite
+                ? {
+                    roadmap_lines_rewritten: bracketRoadmapRewrite.roadmapLinesRewritten,
+                    references_left_untouched: bracketRoadmapRewrite.referencesLeftUntouched,
+                }
+                : {}),
+            state_updated: stateUpdated,
+            ...(progressWarnings.length > 0 ? { warnings: progressWarnings } : {}),
+        },
+    };
 }
 /**
  * #3227: returns the count of writes actually applied (entries whose
@@ -5774,12 +6859,11 @@ function formatRequirementsLineWarning(phaseNum, rawLine, analysis) {
  * do not pin one value, so this does not invent a vocabulary.
  */
 function auditArtifactWarnings(ctx, phaseFullDir) {
-    const cwd = ctx.projectRoot;
     // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy: loop-resolver pulls in the capability registry
     const loopResolver = require('./loop-resolver.cjs');
     const out = [];
     const files = node_fs_1.default.readdirSync(phaseFullDir);
-    for (const hook of loopResolver.resolveActiveHooksForPoint(cwd, 'verify:post').activeHooks) {
+    for (const hook of loopResolver.resolveActiveHooksForPoint(ctx, 'verify:post').activeHooks) {
         if (hook.kind !== 'step' || hook.onError !== 'halt')
             continue;
         for (const artifact of hook.produces ?? []) {
@@ -5788,12 +6872,12 @@ function auditArtifactWarnings(ctx, phaseFullDir) {
             const skill = hook.ref?.skill ?? hook.capId;
             const found = files.filter((f) => f === artifact || f.endsWith(`-${artifact}`)).sort()[0];
             if (!found) {
-                out.push(`${artifact}: missing — the ${hook.capId} audit (/gsd:${skill}) never ran for this phase, and a verify:post step cannot block the close (#4972)`);
+                out.push(`${artifact}: missing — the ${hook.capId} audit (${(0, runtime_slash_cjs_1.runtimeCommand)(ctx.projectRoot, skill)}) never ran for this phase, and a verify:post step cannot block the close (#4972)`);
                 continue;
             }
             const fm = frontmatterMod.extractFrontmatter(node_fs_1.default.readFileSync(node_path_1.default.join(phaseFullDir, found), 'utf-8'));
             if (typeof fm['status'] === 'string' && fm['status'].trim().toLowerCase() === 'draft') {
-                out.push(`${found}: status is still draft — the ${hook.capId} audit (/gsd:${skill}) was not completed (#4972)`);
+                out.push(`${found}: status is still draft — the ${hook.capId} audit (${(0, runtime_slash_cjs_1.runtimeCommand)(ctx.projectRoot, skill)}) was not completed (#4972)`);
             }
             const open = Number(fm['threats_open']);
             if (artifact === 'SECURITY.md' && Number.isFinite(open) && open > 0) {
@@ -5816,12 +6900,12 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
     // into the shared root that other workstreams read. Mirror the #1912 guard that
     // init.progress got (resolution: GSD_WORKSTREAM env > stored active pointer; an
     // explicit --ws sets GSD_WORKSTREAM upstream and satisfies the check).
-    const availableWorkstreams = listAvailableWorkstreams(cwd);
+    const availableWorkstreams = listAvailableWorkstreams(ctx);
     // #3579 root-cause fix: this is a check, not a consuming read — use the
     // non-mutating peek so an unresolvable pointer isn't self-healed (cleared)
     // here and then found "absent" by diagnoseUnresolvedActiveWorkstream below,
     // which would misreport a present-but-bad marker as no marker at all.
-    const resolvedWorkstream = resolveEnvWorkstream() ?? peekActiveWorkstream(cwd);
+    const resolvedWorkstream = resolveEnvWorkstream() ?? peekActiveWorkstream(ctx);
     if (availableWorkstreams.length > 0 && !resolvedWorkstream) {
         // #3579: getActiveWorkstream now inherits a pointer-less session's read
         // from the shared .planning/active-workstream marker, so reaching this
@@ -5829,7 +6913,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         // didn't resolve (invalid name, or its workstream dir is gone) — a
         // materially different situation from "nothing was ever set" and one
         // that deserves its own diagnostic instead of the generic message below.
-        const diagnosis = diagnoseUnresolvedActiveWorkstream(cwd);
+        const diagnosis = diagnoseUnresolvedActiveWorkstream(ctx);
         if (diagnosis.present) {
             error(`phase.complete requires a workstream in workstream mode — the active-workstream marker names '${diagnosis.value}', but it did not resolve: ${describeUnresolvedWorkstreamReason(diagnosis.reason)}. Root STATE.md/ROADMAP.md (likely stale) would be written otherwise. ` +
                 `Pass --ws <name> or run ${(0, runtime_slash_cjs_1.formatGsdSlash)('workstream set', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} to point it at an existing workstream. ` +
@@ -5839,9 +6923,9 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
             `Pass --ws <name> or run ${(0, runtime_slash_cjs_1.formatGsdSlash)('workstream set', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} first. ` +
             `Available workstreams: ${availableWorkstreams.join(', ')}`, ERROR_REASON.WORKSTREAM_MODE_NONE_ACTIVE);
     }
-    const roadmapPath = node_path_1.default.join(planningDir(cwd), 'ROADMAP.md');
-    const statePath = node_path_1.default.join(planningDir(cwd), 'STATE.md');
-    const phasesDir = node_path_1.default.join(planningDir(cwd), 'phases');
+    const roadmapPath = node_path_1.default.join(planningDir(ctx), 'ROADMAP.md');
+    const statePath = node_path_1.default.join(planningDir(ctx), 'STATE.md');
+    const phasesDir = node_path_1.default.join(planningDir(ctx), 'phases');
     const today = clock_cjs_1.realClock.localToday();
     const phaseInfoRaw = findPhaseInternal(ctx, phaseNum, undefined, directoryContext);
     if (!phaseInfoRaw) {
@@ -5851,15 +6935,34 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
     const planCount = phaseInfo['plans']
         ? phaseInfo['plans'].length
         : 0;
-    const summaryCount = phaseInfo['summaries']
-        ? phaseInfo['summaries'].length
-        : 0;
     let requirementsUpdated = false;
     // #3685: mirror requirementsUpdated's diff-tracking contract at the
     // writes.push({filePath, before, after}) sites below, rather than
     // reporting via fs.existsSync (which is true whenever the file merely
     // exists, not when the transaction actually wrote a change).
     let roadmapUpdated = false;
+    // #6643: the Progress table had no row for this phase and `phase complete` appended one.
+    let progressRowAdded = false;
+    // #6643: no row existed and the table (milestone-grouped or malformed) could not take one: reported, never silent.
+    let progressRowSkipped = false;
+    // #6643: skipped because the table has no `Plans Complete` (or `Plans`) column.
+    let progressRowNoPlans = false;
+    // #6643: two rows of the phase in a `Milestone` table and the current milestone unknown: neither is written.
+    let progressRowAmbiguous = false;
+    // #6643: the readers count a row as this phase but the writers' row finder cannot find its Phase cell (`3-01. C` under the
+    // default convention): the row text is kept for the warning, nothing is appended and nothing is rewritten.
+    let progressRowUnwritableCell = null;
+    // Whether that row's `Milestone` cell does not clearly name the current milestone.
+    let progressRowUnwritableUnclear = false;
+    // #6643: a row outside every milestone section that exists and was left without the completion: reported.
+    let progressRowLeft = false;
+    // #6643: the same, when no such row clearly names the current milestone (its `Milestone` column names none, or another).
+    let progressRowUnclear = false;
+    // #6643: no Progress table names the current milestone or can be taken for the shared one, so the phase's row was
+    // written nowhere: reported.
+    let progressRowForeign = false;
+    // #6643: the phase's row has fewer cells than the header, so not every cell could be written: reported.
+    let progressRowShort = false;
     let stateUpdated = false;
     const warnings = [];
     // The machine kind of the Requirements-line warning, carried out to the JSON
@@ -5891,8 +6994,8 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
     // silently dropped — had no completion record (a confirmed production incident
     // closed a phase with 6/30 plans unexecuted, including its entire final UI
     // scope, with every tool-reported signal green). Now refuse completion when any
-    // plan lacks a matching *-SUMMARY.md, UNLESS that plan is explicitly retired
-    // via machine-readable `status: superseded` frontmatter (the #2349 marker).
+    // plan lacks a completion record (no *-SUMMARY.md, or one with `status: blocked`,
+    // #7392), UNLESS that plan is explicitly retired via machine-readable `status: superseded` frontmatter (the #2349 marker).
     //
     // scanPhasePlans is the superseded-AWARE counter (it drops status: superseded
     // plans from planFiles before returning), so a deliberately-retired plan never
@@ -5900,11 +7003,8 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
     // Goodhart hole (delete a SUMMARY to raise the %) without regressing the
     // legitimate lock/recovery pattern (retire a plan instead of executing it).
     // This is evaluated BEFORE the verification-gate transaction below so a
-    // plan-coverage refusal fails fast without mutating ROADMAP/STATE. The count
-    // path (cmdPhaseComplete's own planCount/summaryCount above) is NOT superseded-
-    // aware (it comes from findPhaseInternal/phase-locator.cts); that is fine for
-    // DISPLAY (the X/Y cell) but must not be the gate — the gate needs the
-    // superseded-adjusted set so retired plans don't re-block the very phases the
+    // plan-coverage refusal fails fast without mutating ROADMAP/STATE. The gate reads
+    // the superseded-adjusted set, so a retired plan does not block the phase the
     // marker exists to unblock. Matches roadmap.cts's already-correct-but-unenforced
     // `summaryCount >= planCount` predicate, now enforced at the completion seam.
     const coverageScan = scanPhasePlans(phaseFullDir);
@@ -5924,17 +7024,25 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         node_fs_1.default.readdirSync(phaseFullDir);
     }
     catch (readErr) {
-        error(`Phase ${phaseNum} cannot be completed: its plan directory is unreadable (${phaseInfo['directory']}: ${readErr.code || readErr.message}), so plan coverage cannot be verified. Restore read access and retry — a coverage gate that passes when it cannot read the plans is no gate at all (#2648).`, ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE);
+        error(`Phase ${phaseNum} cannot be completed: its plan directory is unreadable (${planScanMod.printableName(phaseInfo['directory'])}: ${readErr.code || readErr.message}), so plan coverage cannot be verified. Restore read access and retry — a coverage gate that passes when it cannot read the plans is no gate at all (#2648).`, ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE);
     }
-    const unsummarizedPlans = findUnsummarizedPlans(coverageScan.planFiles, coverageScan.summaryFiles);
+    // #7392: the root listed, but the scan could not list the nested `plans/`: the plan set is not known.
+    if (coverageScan.scope !== SCOPE.COMPLETE) {
+        error(`Phase ${phaseNum} cannot be completed, plan coverage cannot be verified. ${planScanMod.unlistablePlansAdvice(phaseInfo['directory'])} A coverage gate that passes when it cannot read the plans is no gate at all (#2648).`, ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE);
+    }
+    const { incompletePlans: unsummarizedPlans, blockedPlans } = planScanMod.planCompletion(phaseFullDir, coverageScan.planFiles, coverageScan.summaryFiles);
     if (unsummarizedPlans.length > 0) {
-        // Sanitize plan filenames before interpolation: they come raw from
-        // readdirSync and could carry C0 control chars / DEL (a committable filename
-        // could spoof the terminal in plain-error mode). Strip them so the message is
-        // safe to print regardless of --json-errors. Path traversal sequences are not
-        // a code-execution vector here (printed only, never reopened from the message).
-        const sanitize = (name) => name.replace(/[\u0000-\u001f\u007f]/g, '?');
-        const listed = unsummarizedPlans.slice(0, 20).map(sanitize).join(', ');
+        // Plan filenames are printed through `printableName`, so the message is safe
+        // regardless of --json-errors. Path traversal sequences are not a
+        // code-execution vector here (printed only, never reopened from the message).
+        const blocked = new Set(blockedPlans);
+        const listed = unsummarizedPlans
+            .slice(0, 20)
+            .map((plan) => `${planScanMod.printableName(plan)}${blocked.has(plan) ? ' (status: blocked)' : ''}`)
+            .join(', ');
+        const rerunNote = blocked.size > 0
+            ? ' Run a blocked plan again.'
+            : '';
         const more = unsummarizedPlans.length > 20 ? ` (and ${unsummarizedPlans.length - 20} more)` : '';
         // Audit surface (#2648 review M1): name how many plans were excluded as
         // superseded so a reviewer can see WHICH work was declared retired, not just
@@ -5946,11 +7054,15 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         const supersededNote = supersededCount > 0
             ? ` ${supersededCount} plan(s) excluded as status: superseded (retired).`
             : '';
-        error(`Phase ${phaseNum} cannot be completed: ${unsummarizedPlans.length} plan(s) have no completion record (*-SUMMARY.md): ${listed}${more}.` +
+        error(`Phase ${phaseNum} cannot be completed: ${unsummarizedPlans.length} plan(s) have no completion record (no *-SUMMARY.md, or one with \`status: blocked\`): ${listed}${more}.` +
             supersededNote +
+            rerunNote +
             ` Execute the plans and write their summaries, or retire a plan with machine-readable \`status: superseded\` frontmatter (#2349) if it was deliberately dropped — a retired plan is excluded from this gate. ` +
             `Completing a phase with unexecuted plans is what lost an entire promised deliverable silently (#2648).`, ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE);
     }
+    // #7392: `N/M plans complete` counts the live plans that have a completion record, not SUMMARY files (a
+    // retired plan's SUMMARY stays on disk). The gate above leaves no live plan without one.
+    const summaryCount = planCount - unsummarizedPlans.length;
     try {
         const phaseFiles = node_fs_1.default.readdirSync(phaseFullDir);
         // #3511: scope this advisory pre-scan to THIS phase's own token so a
@@ -6008,7 +7120,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         // deterministic across platforms rather than readdir-dependent.
         const summaryNames = phaseInfo['summaries'] || [];
         for (const summaryName of summaryNames) {
-            const v = verifyMod.verifySummaryCore(cwd, `${phaseDirRel}/${summaryName}`, Infinity, { checkCommits: false });
+            const v = verifyMod.verifySummaryCore(ctx, `${phaseDirRel}/${summaryName}`, Infinity, { checkCommits: false });
             const missing = v.checks.files_created.missing;
             if (missing.length > 0) {
                 warnings.push(`${summaryName}: references ${missing.length} file(s) not on disk: ${missing.join(', ')}`);
@@ -6051,13 +7163,13 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
     // disk, so `writePlanningFileSet` applies none of them. That must not
     // still refresh state.json's `updated_at` (design doc §40 row 26).
     let anyPlanningWrite = false;
-    const verificationBlocked = withPlanningLock(cwd, () => {
+    const verificationBlocked = withPlanningLock(ctx, () => {
         // #3311: completing a phase while a live milestone claim (phase + session)
         // holds a DIFFERENT phase means two sessions are working two phases against
         // the single Current Position slot. Warn via the established warnings[]
         // channel (rendered by execute-phase.md's "If has_warnings is true" step)
         // rather than blocking — the claim may simply be stale-but-live.
-        milestoneConflict = milestoneLockMod.checkMilestoneConflictForPhase(ctx, phaseNum);
+        milestoneConflict = milestoneLockMod.checkMilestoneConflictForPhase(ctx, phaseNum, undefined, directoryContext);
         if (milestoneConflict) {
             const holder = milestoneConflict.locked_session ?? 'an unknown (headless) session';
             const actor = milestoneConflict.session ?? 'an unknown (headless) session';
@@ -6075,7 +7187,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         const verificationStatus = readVerificationStatus(phaseFullDir, {
             ctx: (0, project_context_cjs_1.resolveProjectContext)(cwd),
             runtime: (0, runtime_slash_cjs_1.resolveRuntime)(cwd),
-            convention: resolvePhaseIdConvention(cwd),
+            convention: resolvePhaseIdConvention(ctx),
         });
         // #3057 B3: the staleness check inside readVerificationStatus can itself
         // fail (fs / scanPhasePlans / clock error), in which case `status` above
@@ -6102,9 +7214,12 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         // for the same phases), so a report whose `status` is outside the closed
         // set fails this command having written nothing (withPlanningLock
         // releases the lock).
-        const preflightStatePath = node_path_1.default.join(planningDir(cwd), 'STATE.md');
+        const preflightStatePath = node_path_1.default.join(planningDir(ctx), 'STATE.md');
         if (node_fs_1.default.existsSync(preflightStatePath)) {
-            assertVerificationReportsReadable(node_fs_1.default.readFileSync(preflightStatePath, 'utf-8'), ctx);
+            // #7455: a folder that cannot be listed leaves the counts as stored; name it, once.
+            for (const dir of assertVerificationReportsReadable(node_fs_1.default.readFileSync(preflightStatePath, 'utf-8'), ctx)) {
+                warnings.push(`phase folder ${dir} cannot be listed: the progress counts are kept as stored`);
+            }
         }
         const runPhaseCompleteTransaction = () => {
             const writes = [];
@@ -6155,7 +7270,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                 const checkboxPattern = (0, phase_entry_grammar_cjs_1.phaseEntrySplitRegExp)(entryTailSrc, 'i', { state: 'unchecked' });
                 // #5165: pre-mutation read of the same checklist line, checked this time.
                 const checkedBoxPattern = (0, phase_entry_grammar_cjs_1.phaseEntrySplitRegExp)(entryTailSrc, '', { state: 'checked' });
-                const originalMilestoneScope = extractCurrentMilestone(originalRoadmapContent, cwd);
+                const originalMilestoneScope = extractCurrentMilestone(originalRoadmapContent, ctx);
                 phaseWasAlreadyComplete = originalMilestoneScope
                     .split('\n')
                     .some((line) => checkedBoxPattern.test(line));
@@ -6172,8 +7287,26 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                 // bare "." satisfy the whole lookahead, so completing phase "2"
                 // over-matched a decimal sub-phase row like "2.5 Extra". Matches "2",
                 // "2.", "2 Alpha"; rejects "2.5 Extra".
-                const phaseCellRe = new RegExp(`^${phaseEscaped}\\.?(?:\\s|$)`, 'i');
-                const rowMatch = (row) => phaseCellRe.test((row['Phase'] ?? '').trim());
+                // #6643: the cell grammar is the Progress owner's (`progressPhaseCellRe`), the one the readers count: a hand-written
+                // `Phase 3: C` cell is the phase's row, updated in place instead of a second row being appended beside it.
+                const phaseCellRe = (0, roadmap_progress_cjs_1.progressPhaseCellRe)(phaseEscaped);
+                // #6643: in a milestone-grouped table a row naming another milestone's version is not the phase's row. The milestone
+                // is claimed only for a phase with its own checklist entry or heading in the current window (never a prose mention);
+                // with it unknown, two rows of the id are both left alone (`milestoneRowMatch`).
+                const rowMilestone = originalMilestoneScope.split('\n').some((l) => checkboxPattern.test(l) || checkedBoxPattern.test(l))
+                    || phaseDisplayNameFromRoadmap(originalMilestoneScope, phaseNum) !== null
+                    ? roadmapParserMod.progressRowMilestone(originalRoadmapContent, ctx, null)
+                    : null;
+                const relationOf = (cell) => rowMilestone === null ? 'unnamed' : (0, roadmap_progress_cjs_1.milestoneCellRelation)(cell, rowMilestone);
+                const ownMilestone = (cell) => relationOf(cell) !== 'other';
+                const isPhaseRow = (row) => phaseCellRe.test((row['Phase'] ?? '').trim());
+                const rowMatch = (row) => isPhaseRow(row) && ownMilestone(row['Milestone']);
+                // The writers' row finder over `text`, shared with `phase remove` and `roadmap update-plan-progress`.
+                const phaseRowIn = (text) => {
+                    const found = (0, roadmap_progress_cjs_1.milestoneRowMatch)(text, isPhaseRow, rowMilestone);
+                    progressRowAmbiguous ||= found.ambiguous;
+                    return found.match;
+                };
                 const dateShape = /^\d{4}-\d{2}-\d{2}$/;
                 // #5165: a ROADMAP whose checklist box was never ticked (or has none) but
                 // whose Progress-table row already reads Complete is just as complete. A
@@ -6293,6 +7426,156 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     return out.value;
                 };
                 const phaseInfoSummaries = phaseInfo['summaries'];
+                const isCustomId = projectCustomIdTest(originalRoadmapContent, ctx);
+                // Whether the table `updateTableCell` addresses has `column` (it reports an absent one as `unknown column`).
+                const hasColumn = (text, column) => {
+                    const probe = (0, markdown_table_cjs_2.updateTableCell)(text, () => false, column, (current) => current);
+                    return !probe.ok && probe.reason === 'no matching row';
+                };
+                // A row that already reads as this completion would leave it: the plan count, `Complete` and, when the table has a
+                // `Completed` column, a date.
+                const isRecorded = (row, dated) => (row['Plans Complete'] ?? row['Plans'] ?? '').replace(/\s+/g, '') === `${summaryCount}/${planCount}`
+                    && (0, phase_status_cjs_1.parseRoadmapStatusCell)(row['Status']) === phase_status_cjs_1.WIRE_STATUS.COMPLETE
+                    && (!dated || dateShape.test((row['Completed'] ?? '').trim()));
+                // #6643: a phase with no row of its own (inserted before #6506, hand-added) gets one appended to the Progress table
+                // in `text`, instead of the cell updates finding nothing and the table never counting it; `slice` holds the phase's
+                // entry and heading, which name it. Returns `text` unchanged when a row exists or none can be written.
+                const appendMissingRow = (text, slice, around = text) => {
+                    // A table outside a Progress section is the Progress table only with its columns: `Phase`, `Plans` and `Status`.
+                    const headerAt = findPhaseTableHeader(text);
+                    const columns = headerAt === -1 ? [] : (0, markdown_table_cjs_2.splitTableRow)(text.slice(headerAt).split('\n', 1)[0].trim()).map((c) => c.trim());
+                    if ((0, roadmap_progress_cjs_1.findProgressSection)(around) === null && !columns.some((c) => c.toLowerCase() === 'status'))
+                        return text;
+                    // The probe is a no-op update of the Phase cell, so a ragged row that rowMatch finds is never duplicated.
+                    const rowProbe = (0, markdown_table_cjs_2.updateTableCell)(text, rowMatch, 'Phase', (current) => current);
+                    // A row the READERS count as this phase (`3-01. C` under the default convention, via `leadingInteger`) that the
+                    // writers' finder cannot find is still the phase's row: appending a second one would list the phase twice.
+                    // Only the phase table's own lines (the contiguous `|` run from its header, as `insertProgressRowInOrder` reads it): a second
+                    // table under the same heading is not this phase's row.
+                    const tableLines = (() => {
+                        const lines = text.slice(Math.max(0, headerAt)).split('\n');
+                        const first = lines.findIndex((l) => l.trimStart().startsWith('|'));
+                        if (first === -1)
+                            return [];
+                        let end = first;
+                        while (end + 1 < lines.length && lines[end + 1].trimStart().startsWith('|'))
+                            end++;
+                        return lines.slice(first, end + 1);
+                    })();
+                    const milestoneAt = (0, markdown_table_cjs_2.splitTableRow)((tableLines[0] ?? '').trim()).map((c) => c.trim()).indexOf('Milestone');
+                    const readerRow = rowProbe.ok ? undefined : tableLines.find((line) => {
+                        if (!line.trimStart().startsWith('|'))
+                            return false;
+                        if (milestoneAt !== -1 && !ownMilestone((0, markdown_table_cjs_2.splitTableRow)(line.trim())[milestoneAt]))
+                            return false;
+                        const id = (0, roadmap_progress_cjs_1.progressRowPhaseId)(line, { convention: resolvePhaseIdConvention(ctx), leadingInteger: true, isCustomId });
+                        return id !== null && foldPhaseId(id) === foldPhaseId(phaseNum);
+                    });
+                    if (readerRow !== undefined) {
+                        const header = (0, markdown_table_cjs_2.splitTableRow)((tableLines[0] ?? '').trim()).map((c) => c.trim());
+                        const cells = (0, markdown_table_cjs_2.splitTableRow)(readerRow.trim());
+                        const record = Object.fromEntries(header.map((name, i) => [name, (cells[i] ?? '').trim()]));
+                        if (isRecorded(record, header.includes('Completed')))
+                            return text;
+                        progressRowUnwritableCell = (readerRow.trim().slice(1).split(/(?<!\\)\|/)[0] ?? '').trim();
+                        progressRowUnwritableUnclear = milestoneAt !== -1 && relationOf((0, markdown_table_cjs_2.splitTableRow)(readerRow.trim())[milestoneAt]) !== 'this';
+                        return text;
+                    }
+                    if (rowProbe.ok || rowProbe.reason !== 'no matching row')
+                        return text;
+                    // The name comes from the phase's OWN checklist entry (the grammar the flip below and #5165 read), never from
+                    // a prose mention of `Phase N` earlier in the window.
+                    const entryLine = slice.split('\n').find((l) => checkboxPattern.test(l) || checkedBoxPattern.test(l));
+                    const afterLabel = entryLine === undefined ? undefined
+                        : new RegExp(`Phase[ \\t]+${phaseEscaped}${OPTIONAL_PHASE_TAG_SOURCE}[:\\s]([^\\r\\n]*)`, 'i').exec(entryLine)?.[1];
+                    // `**Phase 3: C** - Build the thing` (the template's own shape): the name is what the bold token wraps. An entry
+                    // without a bold token names the phase up to its ` - ` description.
+                    const boldClose = afterLabel === undefined ? null : new RegExp(phase_entry_grammar_cjs_1.PHASE_ENTRY_BOLD_CLOSE_SRC).exec(afterLabel);
+                    const entryName = afterLabel === undefined ? undefined
+                        : (boldClose !== null ? afterLabel.slice(0, boldClose.index) : afterLabel.split(/\s+[-–—]\s+/)[0])
+                            .replace(/\s*\(completed [^)]*\)\s*$/, '').trim().replace(/^[-–—]\s*/, '');
+                    // No checklist entry (a heading-only phase): the phase's own `### Phase N:` heading names it, tags stripped; the
+                    // directory slug (`phase_name`) is the last resort.
+                    const description = entryName || phaseDisplayNameFromRoadmap(slice, phaseNum) || (phaseInfo['phase_name'] ?? '');
+                    const cell = {
+                        // Spelled the way the table spells its ids: `03` under a zero-padded table, else `3`.
+                        Phase: `${progressRowSpelling(text, phaseNum.replace(/^\d(?=\D|$)/, '0$&'), resolvePhaseIdConvention(ctx))}. ${description}`,
+                        // The count goes under `Plans Complete`; a bare `Plans` column takes it only when the header has no `Plans Complete`.
+                        'Plans Complete': `${summaryCount}/${planCount}`,
+                        // `insertTableRow` keys on the exact header cell text, so the check is the same exact match.
+                        ...(columns.includes('Plans Complete') ? {} : { Plans: `${summaryCount}/${planCount}` }),
+                        Status: (0, phase_status_cjs_1.toRoadmapStatusCell)(phase_status_cjs_1.PHASE_STATUS.COMPLETE),
+                        Completed: today,
+                    };
+                    const appended = insertProgressRowInOrder(text, phaseNum, cell, resolvePhaseIdConvention(ctx), rowMilestone);
+                    if (appended === null) {
+                        progressRowSkipped = true;
+                        progressRowNoPlans = headerAt === -1;
+                        return text;
+                    }
+                    progressRowAdded = true;
+                    return appended;
+                };
+                // The Plans Complete/Status/Completed cell updates of the phase's row, inside a milestone window or outside every one.
+                const updateProgressRow = (scoped) => {
+                    let text = scoped;
+                    const phaseRow = phaseRowIn(scoped);
+                    const plansResult = (0, markdown_table_cjs_2.updateTableCell)(text, phaseRow, 'Plans Complete', ` ${summaryCount}/${planCount} `);
+                    if (plansResult.ok)
+                        text = plansResult.value;
+                    // #5165, #6170: the Status cell keeps its prose (rule in `rewriteRoadmapStatusCell`); token-less prose becomes `Complete - <prose>`.
+                    const statusResult = (0, markdown_table_cjs_2.updateTableCell)(text, phaseRow, 'Status', (current) => {
+                        const complete = (0, phase_status_cjs_1.toRoadmapStatusCell)(phase_status_cjs_1.PHASE_STATUS.COMPLETE);
+                        return (0, phase_status_cjs_1.rewriteRoadmapStatusCell)(current, complete) ?? ` ${(0, markdown_table_cjs_2.escapeCell)(`${complete} - ${current}`)} `;
+                    });
+                    if (statusResult.ok)
+                        text = statusResult.value;
+                    // Preserve only a valid ISO date (#1161: idempotent; self-heal
+                    // garbage). Ragged-tolerant (#2245 Blocker 2): decide via the
+                    // CURRENT Completed cell inside a single updateTableCell callback
+                    // (its own tolerant row scan) rather than gating on
+                    // findTableWithColumns (which requires the WHOLE table to parse —
+                    // a ragged SIBLING row elsewhere used to silently no-op this
+                    // row's date stamp too).
+                    const completedResult = (0, markdown_table_cjs_2.updateTableCell)(text, phaseRow, 'Completed', (current) => dateShape.test(current.trim()) ? current : ` ${today} `);
+                    if (completedResult.ok)
+                        text = completedResult.value;
+                    // A row with fewer cells than the header has no cell for some column, and the write above found none.
+                    if ([plansResult, statusResult, completedResult].some((r) => !r.ok && r.reason === 'no matching row')
+                        && (0, markdown_table_cjs_2.updateTableCell)(scoped, phaseRow, 'Phase', (current) => current).ok)
+                        progressRowShort = true;
+                    return text;
+                };
+                // #6643: a table outside every milestone section (where `phase add`/`insert` write) takes the missing row, or has
+                // the phase's one row updated when that row names the current milestone; any other existing row is reported
+                // unless it already records the completion.
+                const writeOutsideRow = (scoped, windowText, around) => {
+                    const appended = appendMissingRow(scoped, windowText, around);
+                    if (appended !== scoped)
+                        return appended;
+                    const phaseRow = phaseRowIn(scoped);
+                    const found = [];
+                    (0, markdown_table_cjs_2.updateTableCell)(scoped, (row) => {
+                        if (phaseRow(row))
+                            found.push({ ...row });
+                        return false;
+                    }, 'Phase', (current) => current);
+                    if (found.length === 0)
+                        return scoped;
+                    if (found.length === 1 && relationOf(found[0]['Milestone']) === 'this')
+                        return updateProgressRow(scoped);
+                    const dated = hasColumn(scoped, 'Completed');
+                    if (found.every((row) => isRecorded(row, dated)))
+                        return scoped;
+                    // Rows that may be another milestone's are never to be written over, so the advice differs.
+                    if (hasColumn(scoped, 'Milestone') && !found.some((row) => relationOf(row['Milestone']) === 'this'))
+                        progressRowUnclear = true;
+                    else
+                        progressRowLeft = true;
+                    return scoped;
+                };
+                // #6643: whether a milestone window holds the Progress section; when none does, the append runs on the whole ROADMAP.
+                let windowHasProgress = false;
                 // #2200: apply the phase-checkbox flip, the plan-count write, and the
                 // per-plan checkbox flips ONLY within the current milestone's region(s)
                 // (primary section + optional Phase Details section). A bullet/heading in
@@ -6304,30 +7587,15 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     s = (0, markdown_sectionizer_cjs_1.updateBullet)(s, (_bulletText, rawLine) => checkboxPattern.test(rawLine), (rawLine) => rawLine.replace(checkboxPattern, `$1x$2 (completed ${today})`));
                     // #5762: `s` is already one milestone window; the Progress slice is the owner's
                     // (`editProgressTableSlice` -> `editRoadmapProgress`), the same one `roadmap update-plan-progress` uses.
-                    s = editProgressTableSlice(s, (scoped) => {
-                        let text = scoped;
-                        const plansResult = (0, markdown_table_cjs_2.updateTableCell)(text, rowMatch, 'Plans Complete', ` ${summaryCount}/${planCount} `);
-                        if (plansResult.ok)
-                            text = plansResult.value;
-                        // #5165: a Status cell that already reads Complete is left untouched —
-                        // re-padding it rewrote a cell the re-run had no business editing.
-                        const statusResult = (0, markdown_table_cjs_2.updateTableCell)(text, rowMatch, 'Status', (current) => (0, phase_status_cjs_1.parseRoadmapStatusCell)(current) === phase_status_cjs_1.WIRE_STATUS.COMPLETE
-                            ? current
-                            : ` ${(0, phase_status_cjs_1.toRoadmapStatusCell)(phase_status_cjs_1.PHASE_STATUS.COMPLETE).padEnd(11)} `);
-                        if (statusResult.ok)
-                            text = statusResult.value;
-                        // Preserve only a valid ISO date (#1161: idempotent; self-heal
-                        // garbage). Ragged-tolerant (#2245 Blocker 2): decide via the
-                        // CURRENT Completed cell inside a single updateTableCell callback
-                        // (its own tolerant row scan) rather than gating on
-                        // findTableWithColumns (which requires the WHOLE table to parse —
-                        // a ragged SIBLING row elsewhere used to silently no-op this
-                        // row's date stamp too).
-                        const completedResult = (0, markdown_table_cjs_2.updateTableCell)(text, rowMatch, 'Completed', (current) => dateShape.test(current.trim()) ? current : ` ${today} `);
-                        if (completedResult.ok)
-                            text = completedResult.value;
-                        return text;
-                    });
+                    windowHasProgress ||= (0, roadmap_progress_cjs_1.findProgressSection)(slice) !== null;
+                    if (!writesHiddenTable(s)) {
+                        s = editProgressTableSlice(s, (scoped, around) => {
+                            const appended = appendMissingRow(scoped, slice, around);
+                            // The appended row already carries the count, status and date; rewriting it would collapse a column-aligned
+                            // row to ` n/m `.
+                            return appended !== scoped ? appended : updateProgressRow(scoped);
+                        });
+                    }
                     // ADR-2143 §4: the plan-count write and the per-plan checkbox flips
                     // are both scoped to phase N's OWN detail section via
                     // withPhaseSection — the edit callback below only ever sees that
@@ -6353,7 +7621,54 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     });
                     return s;
                 };
-                roadmapContent = editCurrentMilestone(roadmapContent, cwd, mutateMilestonePhase);
+                roadmapContent = editCurrentMilestone(roadmapContent, ctx, mutateMilestonePhase);
+                // #6643: a `## Progress` section outside every milestone window (the milestone-grouped layout).
+                if (!windowHasProgress) {
+                    const archived = roadmapParserMod.maskArchivedDetails(roadmapContent, ctx);
+                    const target = roadmapParserMod.progressWriteRange(roadmapContent, archived, ctx, currentMilestoneName(roadmapContent, ctx));
+                    if (target === null) {
+                        // No Progress table names the current milestone or can be taken for the shared one: none is written.
+                        progressRowForeign = true;
+                    }
+                    else if ((0, roadmap_progress_cjs_1.findProgressSection)(archived.visible, { active: archived.activeRange }) !== null) {
+                        const windowText = extractCurrentMilestone(roadmapContent, ctx);
+                        const edited = editProgressTableSlice(archived.visible, (scoped, around) => writeOutsideRow(scoped, windowText, around), target ?? archived.activeRange);
+                        const restored = archived.ambiguous ? null : archived.restore(edited);
+                        if (restored !== null) {
+                            roadmapContent = restored;
+                        }
+                        else if (progressRowAdded) {
+                            progressRowAdded = false;
+                            progressRowSkipped = true;
+                        }
+                        else if (edited !== archived.visible) {
+                            progressRowLeft = true;
+                        }
+                    }
+                }
+                const addCurrentRow = `add or label a row for the current milestone and set its Plans Complete, Status and Completed cells; do not overwrite the row found, which does not clearly belong to the current milestone`;
+                if (progressRowUnwritableCell !== null) {
+                    warnings.push(`Progress table row \`${progressRowUnwritableCell}\` reads as phase ${phaseNum} but its Phase cell is not one \`phase complete\` can update: the row was not updated and no second row was appended, ${progressRowUnwritableUnclear ? addCurrentRow : `set its Plans Complete, Status and Completed cells by hand (or spell the cell \`${phaseNum}. <name>\`)`}`);
+                }
+                if (progressRowUnclear) {
+                    warnings.push(`Progress table row for phase ${phaseNum} was not updated: ${addCurrentRow}`);
+                }
+                if (progressRowShort) {
+                    warnings.push(`Progress table row for phase ${phaseNum} has fewer cells than the header: not all of its Plans Complete, Status and Completed cells were written, complete the row and set them by hand`);
+                }
+                if (progressRowLeft) {
+                    warnings.push(`Progress table row for phase ${phaseNum} was not updated: outside the milestone sections only the phase's one row whose Milestone cell names the current milestone is updated, set its Plans Complete, Status and Completed cells by hand`);
+                }
+                if (progressRowAmbiguous) {
+                    warnings.push(`Progress table has two rows for phase ${phaseNum} and the current milestone is unknown: neither was updated, set \`milestone:\` in STATE.md`);
+                }
+                if (progressRowForeign) {
+                    warnings.push(`Progress table row for phase ${phaseNum} was not written: no Progress table in ROADMAP.md names the current milestone or can be taken for the shared one, so add the row by hand to the table of the current milestone, or give it its own \`## Progress\` table`);
+                }
+                if (progressRowSkipped && !progressRowAdded) {
+                    const why = progressRowNoPlans ? 'has no `Plans Complete` (or `Plans`) column, so it cannot take one' : 'layout (milestone-grouped or malformed) cannot take one';
+                    warnings.push(`Progress table has no row for phase ${phaseNum} and ${progressRowNoPlans ? '' : 'its '}${why}: the row was skipped, add \`${phaseNum}. <name>\` to the Progress table by hand`);
+                }
                 writes.push({
                     filePath: roadmapPath,
                     before: originalRoadmapContent,
@@ -6365,10 +7680,10 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                 // roadmap mutation regenerates a section in a different-but-
                 // equivalent raw shape than the already-normalized on-disk original.
                 roadmapUpdated = (0, shell_command_projection_cjs_1.contentChangedAfterNormalize)(roadmapPath, originalRoadmapContent, roadmapContent);
-                const reqPath = node_path_1.default.join(planningDir(cwd), 'REQUIREMENTS.md');
+                const reqPath = node_path_1.default.join(planningDir(ctx), 'REQUIREMENTS.md');
                 if (node_fs_1.default.existsSync(reqPath)) {
                     const phaseEsc = phaseMarkdownRegexSource(phaseNum, directoryContext);
-                    const currentMilestoneRoadmap = extractCurrentMilestone(roadmapContent, cwd);
+                    const currentMilestoneRoadmap = extractCurrentMilestone(roadmapContent, ctx);
                     // #5007 (Phase 6 / ADR-4910 §8): this site captures the entire
                     // section BODY through to the next heading (via its own
                     // `[\s\S]*?` lookahead-to-next-heading structure) — neither shared
@@ -6412,6 +7727,8 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     // otherwise) — the `if (reqUpdate.ok)` below previously had no
                     // `else`, discarding this fact silently instead of surfacing it.
                     const traceabilityWriteMisses = [];
+                    // #6651: cited IDs whose traceability row is ambiguous (see AMBIGUOUS_REQUIREMENT_ROW): refused, not written.
+                    const traceabilityAmbiguousIds = [];
                     if (reqLine) {
                         // #2334 HIGH 3 + #3697: selection and under-selection detection both
                         // live in `analyzeRequirementsLine` (module scope, above), extracted in
@@ -6444,12 +7761,16 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                             const checkboxFlipped = reqContent !== beforeCheckbox;
                             // Traceability row: | <REQ-ID> | Phase N | Pending|In Progress | ->
                             // ... Complete | via the markdown-table seam (ADR-2143 §7). Match the
-                            // row by its FIRST cell's value (the requirement-ID column) regardless
-                            // of that column's HEADER name — real tables head it `REQ-ID`, others
-                            // `Requirement` (#2769/#2203); this mirrors the prior regex's first-cell
-                            // `\|\s*<id>\s*\|` anchor, not a by-name lookup. Object.values(row) is in
-                            // header order, so [0] is the first column. Case-insensitive.
-                            const reqRowMatch = (row) => (Object.values(row)[0] ?? '').trim().toLowerCase() === reqId.toLowerCase();
+                            // row by the requirement-ID cell regardless of that column's HEADER name
+                            // — real tables head it `REQ-ID`, others `Requirement` (#2769/#2203).
+                            // updateTraceabilityCell hands the matcher each row plus the candidate
+                            // ID cell as its third argument (#6651; the ID column may sit anywhere
+                            // in the table), never by key position. In a table whose only ID
+                            // headers are a bare `Requirement` / `Req`, it offers each row once per
+                            // candidate cell: primary first, then each ID-shaped alternate
+                            // (column 0 / a bare `Requirement` or `Req` column), so a row matches by any of them.
+                            // Case-insensitive.
+                            const reqRowMatch = (_row, _index, idCell) => (0, markdown_table_cjs_2.requirementIdMatches)(idCell, reqId);
                             // Ragged-tolerant (#2245 Blocker 2): drive the write purely off
                             // updateTableCell's own tolerant row scan — a DIFFERENT
                             // requirement's row elsewhere in the same table having a
@@ -6473,6 +7794,12 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                             });
                             if (reqUpdate.ok) {
                                 reqContent = reqUpdate.value;
+                            }
+                            else if (reqUpdate.reason === markdown_table_cjs_2.AMBIGUOUS_REQUIREMENT_ROW) {
+                                // #6651: the ID matches more than one row of a table whose first column competes
+                                // with its requirement-ID column: nothing is written, the checkbox is not flipped.
+                                reqContent = beforeCheckbox;
+                                traceabilityAmbiguousIds.push(reqId);
                             }
                             else if (!isPlaceholderReqId(reqId)) {
                                 traceabilityWriteMisses.push(reqId);
@@ -6592,20 +7919,10 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                                 bodyReqIds.push(id);
                         }
                     }
-                    const traceabilityHeadingMatch = reqContent.match(/^#{1,6}\s+Traceability\b/im);
-                    const traceabilitySection = traceabilityHeadingMatch
-                        ? reqContent.slice(traceabilityHeadingMatch.index)
-                        : '';
-                    const tableReqIds = new Set();
-                    // #2203: match REQ-IDs in any pipe-delimited cell (not just the first
-                    // column) so a traceability table that leads with a status column (e.g.
-                    // | ☐ | REQ-01 | …) is parsed correctly instead of reporting every row
-                    // as missing.
-                    const tableRowPat = /\|\s*([A-Z][A-Z0-9]*-\d+)\s*\|/g;
-                    let tableMatch;
-                    while ((tableMatch = tableRowPat.exec(traceabilitySection)) !== null) {
-                        tableReqIds.add(tableMatch[1]);
-                    }
+                    // #6651: read through the one ranked traceability-table read the Status write
+                    // binds (#2203: the ID column is found wherever it sits, so a table that leads
+                    // with a status column, | ☐ | REQ-01 | …, is still parsed).
+                    const tableReqIds = (0, markdown_table_cjs_1.traceabilityRowIds)(reqContent);
                     const unregistered = bodyReqIds.filter((id) => !tableReqIds.has(id));
                     if (unregistered.length > 0) {
                         warnings.push(`REQUIREMENTS.md: ${unregistered.length} REQ-ID(s) found in body but missing from Traceability table: ${unregistered.join(', ')} — add them manually to keep traceability in sync`);
@@ -6646,9 +7963,10 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                         }
                         // Surface 2 — Traceability row exists at all (any Status value),
                         // via the SAME no-op-probe-through-updateTraceabilityCell
-                        // technique milestone.cts's `hasRow` uses (:210-214): a case-
-                        // insensitive first-cell match, regardless of current Status.
-                        const rowProbeMatch = (row) => (Object.values(row)[0] ?? '').trim().toLowerCase() === id.toLowerCase();
+                        // technique milestone.cts's `hasRow` uses: the row's bound
+                        // requirement-ID column, handed to the matcher first, matched
+                        // case-insensitively, regardless of current Status.
+                        const rowProbeMatch = (_row, _index, idCell) => (0, markdown_table_cjs_2.requirementIdMatches)(idCell, id);
                         // #5844: a table with no Status column fails the probe above with
                         // `unknown column`, so row existence is also read directly.
                         return (0, markdown_table_cjs_2.updateTraceabilityCell)(reqContent, rowProbeMatch, 'Status', (current) => current).ok
@@ -6668,6 +7986,9 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     // missing row — name the real cause instead of blaming the row.
                     const noStatusCellIds = traceabilityWriteFailures.filter((id) => (0, markdown_table_cjs_1.traceabilityRowExists)(reqContent, id));
                     const noRowIds = traceabilityWriteFailures.filter((id) => !noStatusCellIds.includes(id));
+                    if (traceabilityAmbiguousIds.length > 0) {
+                        warnings.push(`REQUIREMENTS.md: Traceability row write refused for REQ-ID(s) cited by ROADMAP (more than one row could be the requirement's, ${markdown_table_cjs_2.AMBIGUOUS_REQUIREMENT_ROW}): ${traceabilityAmbiguousIds.join(', ')}`);
+                    }
                     if (noRowIds.length > 0) {
                         warnings.push(`REQUIREMENTS.md: Traceability row write skipped for REQ-ID(s) cited by ROADMAP (no matching row found): ${noRowIds.join(', ')}`);
                     }
@@ -6716,7 +8037,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
             //      every aligned project, which is the majority case.
             // #5676: the numeric phase-token grammar follows the convention, so a
             // milestone-prefixed `03-02-beta` is phase `3-02`, not phase `3`.
-            const phaseConvention = resolvePhaseIdConvention(cwd);
+            const phaseConvention = resolvePhaseIdConvention(ctx);
             let diskNextNum = null;
             let diskNextName = null;
             let roadmapNextNum = null;
@@ -6734,7 +8055,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
             const roadmapCompleteNums = [];
             if (roadmapContent !== null) {
                 try {
-                    const milestoneForComplete = extractCurrentMilestone(roadmapContent, cwd);
+                    const milestoneForComplete = extractCurrentMilestone(roadmapContent, ctx);
                     const completePattern = (0, phase_entry_grammar_cjs_1.phaseEntryRegExp)(`Phase\\s+(${phaseScanTokenSource(directoryContext, phaseConvention)})`, 'gi');
                     let cm;
                     while ((cm = completePattern.exec(milestoneForComplete)) !== null) {
@@ -6798,7 +8119,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
             }
             if (roadmapContent !== null) {
                 try {
-                    const roadmapForPhases = extractCurrentMilestone(roadmapContent, cwd);
+                    const roadmapForPhases = extractCurrentMilestone(roadmapContent, ctx);
                     // #1591: match BOTH heading-style phases (`### Phase N:`) AND
                     // checkbox-list items, INCLUDING the canonical bold form the roadmap
                     // template emits (`- [ ] **Phase N: Name**`). When the active
@@ -6921,7 +8242,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
             // already false, so the last-phase signal has no reachable regression.
             if (roadmapContent !== null) {
                 try {
-                    const milestoneScope = extractCurrentMilestone(roadmapContent, cwd);
+                    const milestoneScope = extractCurrentMilestone(roadmapContent, ctx);
                     // #4078: the separator class here mirrors stage 2's widened checkbox
                     // branch (and #2199's BULLET_PHASE_LINE_PATTERN): em/en-dash/hyphen/colon.
                     // Without it, this lowest-outstanding override was blind to dash-grammar
@@ -6978,6 +8299,19 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                 const stateAlreadyPast = phaseWasAlreadyComplete
                     && (0, state_transition_cjs_1.isStatePastPhase)(originalStateContent, phaseNum, statePath, phaseConvention);
                 let stateContent = originalStateContent;
+                // #6996: the claim can still name this phase while another begin-phase moved Current
+                // Position; warn before the transition below overwrites it. A stale executing marker reads as null.
+                const positionPhase = stateMod.readPositionPhase(ctx, originalStateContent, true);
+                if (!milestoneConflict && !stateAlreadyPast && positionPhase !== null
+                    && comparePhaseNum(positionPhase, phaseNum, directoryContext) !== 0) {
+                    milestoneConflict = milestoneLockMod.checkMilestonePosition(ctx, positionPhase, undefined, directoryContext);
+                    if (milestoneConflict) {
+                        const message = `phase complete ${phaseNum} overwrites the STATE.md position while phase ${positionPhase} still shows ` +
+                            `as executing, so run begin-phase for phase ${positionPhase} again if it is still in progress`;
+                        warnings.push(message);
+                        process.stderr.write(`[gsd-tools] WARNING: ${message}.\n`);
+                    }
+                }
                 // ADR-1769 Phase 3: the STATE.md field-update policy (Current Phase
                 // shape/name, Status, Current Plan, Last Activity + Description, and
                 // the Completed/Total Phases + Progress percent block) now dispatches
@@ -7011,10 +8345,19 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                             nextPhaseDisk = { status: value.status, planCount: value.planCount, summaryCount: value.summaryCount };
                         }
                     }
-                    catch {
+                    catch (err) {
+                        // #7976: a refused folder name ends the command. No file is written before this point.
+                        if (err instanceof ExitError)
+                            throw err;
                         /* best-effort: an unreadable next phase keeps `Ready to plan` */
                     }
                 }
+                // #6920: the text both progress counters below read.
+                const postCompletionProgressSource = roadmapContent !== null
+                    ? (0, roadmap_progress_cjs_1.milestoneProgressSource)(roadmapContent, extractCurrentMilestone(roadmapContent, ctx), storedMilestone)
+                    : null;
+                // #7455: the completing phase passed verification, so the disk already counts it.
+                const onRecord = stateMod.phasesOnRecord(originalStateContent, ctx);
                 const completeResult = stateAlreadyPast ? { content: stateContent } : (0, state_transition_cjs_1.transitionCore)(stateContent, {
                     kind: 'completePhase',
                     phaseNum,
@@ -7029,11 +8372,11 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                     milestone: storedMilestone,
                 }, {
                     clock: clock_cjs_1.realClock,
-                    // #4901: the body counter derives from the same current-milestone scope
-                    // as its frontmatter twin below (postCompletionRoadmapScope), not the
-                    // whole file, so the two writers cannot disagree on which
-                    // `## Progress` table they count.
-                    roadmapProvider: () => (roadmapContent !== null ? extractCurrentMilestone(roadmapContent, cwd) : null),
+                    // #4901/#6920: the body counter reads the same text as its frontmatter
+                    // twin below (postCompletionProgressSource): both read the same text.
+                    roadmapProvider: () => postCompletionProgressSource,
+                    phaseIdConvention: resolvePhaseIdConvention(ctx),
+                    phasesOnRecord: onRecord,
                     sourcePath: statePath,
                 });
                 stateContent = completeResult.content;
@@ -7068,19 +8411,17 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
                 // is a floor no preservation branch can drop below. clampPercent is
                 // completePhaseCore's own percent formula (state-transition.cts),
                 // reused so the frontmatter and the body `Progress:` line agree.
-                const postCompletionRoadmapScope = roadmapContent !== null
-                    ? extractCurrentMilestone(roadmapContent, cwd)
+                const postCompletionRoadmapProgress = postCompletionProgressSource !== null
+                    ? deriveProgressFromRoadmapForIntent(postCompletionProgressSource, storedMilestone, resolvePhaseIdConvention(ctx))
                     : null;
-                const postCompletionRoadmapProgress = postCompletionRoadmapScope !== null
-                    ? deriveProgressFromRoadmapForIntent(postCompletionRoadmapScope, storedMilestone)
-                    : null;
-                const authoritativeProgress = postCompletionRoadmapProgress && postCompletionRoadmapProgress.completedPhases !== null
-                    ? postCompletionRoadmapProgress.totalPhases !== null && postCompletionRoadmapProgress.totalPhases > 0
-                        ? {
-                            completed_phases: postCompletionRoadmapProgress.completedPhases,
-                            percent: clampPercentForIntent(postCompletionRoadmapProgress.completedPhases, postCompletionRoadmapProgress.totalPhases),
-                        }
-                        : { completed_phases: postCompletionRoadmapProgress.completedPhases }
+                // #7455: the phases on record, the same counts the body gets.
+                const counted = postCompletionRoadmapProgress === null || postCompletionRoadmapProgress.completedPhases === null
+                    ? null
+                    : (0, state_document_cjs_1.countsToWrite)(postCompletionRoadmapProgress.completedPhases, postCompletionRoadmapProgress.totalPhases, onRecord);
+                const authoritativeProgress = counted
+                    ? counted.total !== null && counted.total > 0
+                        ? { completed_phases: counted.completed, percent: clampPercentForIntent(counted.completed, counted.total) }
+                        : { completed_phases: counted.completed }
                     : undefined;
                 const authoritativeFm = authoritativeProgress
                     ? {
@@ -7152,7 +8493,7 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         // milestone claim — regardless of which session completes it (an
         // orchestrator cleaning up after a dead session must not be blocked by the
         // dead session's own claim). No-ops when the claim names another phase.
-        milestoneLockMod.releaseMilestonePhase(ctx, phaseNum);
+        milestoneLockMod.releaseMilestonePhase(ctx, phaseNum, directoryContext);
         return null;
     });
     if (verificationBlocked) {
@@ -7211,6 +8552,9 @@ function cmdPhaseComplete(ctx, phaseNum, raw) {
         is_last_phase: isLastPhase,
         date: today,
         roadmap_updated: roadmapUpdated,
+        // #6643: ADDITIVE — `progress_table` is `updated` when a missing row was appended (the #6506 vocabulary), `not updated`
+        // when the table could not take one or an existing row was left without the completion (see `warnings[]`), else absent.
+        ...(progressRowAdded ? { progress_table: 'updated' } : progressRowSkipped || progressRowForeign || progressRowUnwritableCell !== null || progressRowLeft || progressRowUnclear || progressRowShort || progressRowAmbiguous ? { progress_table: 'not updated' } : {}),
         state_updated: stateUpdated,
         requirements_updated: requirementsUpdated,
         auto_pruned: autoPruned,
@@ -7257,7 +8601,7 @@ function cmdPhaseUatPassed(ctx, phaseNum, raw, opts = {}) {
 // paths without re-discovering the phase directory themselves.
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- plan-scan.cjs is an export= CommonJS module
 const planScanMod = require("./plan-scan.cjs");
-const { scanPhasePlans, isCanonicalPlanFile } = planScanMod;
+const { scanPhasePlans, isCanonicalPlanFile, scheduledPlanFiles } = planScanMod;
 function cmdPhaseListPlans(ctx, phaseNum, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdPhaseListPlans');
     const cwd = ctx.projectRoot;
@@ -7294,6 +8638,7 @@ module.exports = {
     resolvePlanExecutorRuntime,
     cmdPhaseAdd,
     cmdPhaseAddBatch,
+    refusePhaseAddBatchId,
     cmdPhaseMvpMode,
     cmdPhaseTddApplicable,
     cmdPhaseInsert,

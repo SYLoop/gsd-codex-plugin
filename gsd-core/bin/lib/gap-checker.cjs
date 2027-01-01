@@ -27,7 +27,7 @@ const pattern_cjs_1 = require("./pattern.cjs");
 const gate_evidence_cjs_1 = require("./gate-evidence.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-file-read.cjs is an export= CommonJS module
 const configFileReadMod = require("./config-file-read.cjs");
-const { readConfigFileBounded } = configFileReadMod;
+const { readConfigFileBounded, jsonErrorMessage } = configFileReadMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningWorkspace = require("./planning-workspace.cjs");
 const { planningPaths, findContextMdIn } = planningWorkspace;
@@ -38,6 +38,8 @@ const phaseIdMod = require("./phase-id.cjs");
 const { scopeToPhase } = phaseIdMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningScopeMod = require("./planning-scope.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6090: cli-surface.cjs is an export= CommonJS module
+const cliSurface = require("./cli-surface.cjs");
 const project_context_cjs_1 = require("./project-context.cjs");
 const { SCOPE } = planningScopeMod;
 /**
@@ -110,12 +112,17 @@ function parseRequirements(reqMd) {
     return out;
 }
 function detectCoverage(items, planText) {
+    // #6700: CONTEXT.md decisions follow the gates' lettered-citation rule (D-08a cites D-08 unless D-08a is declared).
+    const declaredDecisionIds = items.filter(it => it.source === 'CONTEXT.md').map(it => it.id);
     return items.map(it => {
         const re = new RegExp('\\b' + (0, pattern_cjs_1.escapeRegex)(it.id) + '\\b');
+        const covered = it.source === 'CONTEXT.md'
+            ? (0, decisions_cjs_1.citesDecisionId)(planText, it.id, declaredDecisionIds)
+            : re.test(planText);
         return {
             source: it.source,
             item: it.id,
-            status: re.test(planText) ? 'Covered' : 'Not covered',
+            status: covered ? 'Covered' : 'Not covered',
         };
     });
 }
@@ -149,7 +156,8 @@ function parseJsonEvidence(text, span) {
         return (0, gate_evidence_cjs_1.evidenceFound)(JSON.parse(text));
     }
     catch (err) {
-        return (0, gate_evidence_cjs_1.evidenceFromError)(err, span);
+        // #7417: the text is a config file, and the parser's message quotes it.
+        return (0, gate_evidence_cjs_1.evidenceFromError)(new Error(jsonErrorMessage(err, 'file')), span);
     }
 }
 /**
@@ -159,8 +167,7 @@ function parseJsonEvidence(text, span) {
  * (#5170, ADR-5057 §4).
  */
 function readGate(ctx) {
-    const cwd = ctx.projectRoot;
-    const cfgPath = planningWorkspace.projectConfigPath(cwd);
+    const cfgPath = planningWorkspace.projectConfigPath(ctx);
     // Bounded read (#5759): a FIFO/device/oversized config is `unreadable` (reported), never waited on.
     let text;
     try {
@@ -346,7 +353,7 @@ function runGapAnalysis(ctx, phaseDir, options = {}) {
         };
     }
     const absPhaseDir = node_path_1.default.isAbsolute(phaseDir) ? phaseDir : node_path_1.default.join(cwd, phaseDir);
-    const reqPath = planningPaths(cwd).requirements;
+    const reqPath = planningPaths(ctx).requirements;
     // An absent REQUIREMENTS.md has no requirements; one that exists but cannot be read is `unreadable`
     // (a thrown read used to crash, and `existsSync` said "absent" for an EACCES on a parent).
     const reqRead = (0, gate_evidence_cjs_1.readTextEvidence)(reqPath);
@@ -402,7 +409,9 @@ function runGapAnalysis(ctx, phaseDir, options = {}) {
     const ctxMd = ctxRead && ctxRead.kind === 'found' ? ctxRead.value : '';
     // Use extractDecisions so gap-checker can distinguish could-not-parse from none-present.
     const ctxExtraction = (0, decisions_cjs_1.extractDecisions)(ctxMd);
-    const dItems = ctxExtraction.decisions.map(d => ({ ...d, source: 'CONTEXT.md' }));
+    // #6701: the same `trackable` predicate the decision-coverage gate uses (informational, folded, deferred,
+    // Claude's Discretion are never reported as uncovered).
+    const dItems = ctxExtraction.decisions.filter(d => d.trackable).map(d => ({ ...d, source: 'CONTEXT.md' }));
     const items = [...reqItems, ...dItems];
     let planText = '';
     if (phaseDirFiles.length > 0) {
@@ -520,15 +529,14 @@ function runGapAnalysis(ctx, phaseDir, options = {}) {
 }
 function cmdGapAnalysis(ctx, args, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdGapAnalysis');
-    const idx = args.indexOf('--phase-dir');
-    if (idx === -1 || !args[idx + 1]) {
+    const { flags } = cliSurface.readVerbArgs(['gap-analysis', ...args], 'gap-analysis', error, 1);
+    const phaseDir = flags['phase-dir'];
+    if (!phaseDir) {
         error('Usage: gap-analysis --phase-dir <path-to-phase-directory>');
     }
-    const phaseDir = args[idx + 1];
     // Optional --phase-req-ids scopes the requirements comparison (#447).
     // Absent → compare the whole REQUIREMENTS.md (back-compat).
-    const reqIdx = args.indexOf('--phase-req-ids');
-    const phaseReqIds = reqIdx === -1 ? undefined : (args[reqIdx + 1] ?? '');
+    const phaseReqIds = flags['phase-req-ids'] ?? undefined;
     const result = runGapAnalysis(ctx, phaseDir, { phaseReqIds });
     output(result, raw, result.table || result.summary);
 }

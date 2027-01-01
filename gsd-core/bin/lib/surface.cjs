@@ -37,8 +37,13 @@ const node_path_1 = __importDefault(require("node:path"));
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const runtime_name_policy_cjs_1 = require("./runtime-name-policy.cjs");
 const args_terminator_cjs_1 = require("./args-terminator.cjs");
+const install_manifest_record_cjs_1 = require("./install-manifest-record.cjs");
+const security_cjs_1 = require("./security.cjs");
+const package_identity_cjs_1 = require("./package-identity.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const installProfiles = require("./install-profiles.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- install-engine is an `export =` module, which only `import x = require` can name (#6331)
+const installEngine = require("./install-engine.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const testHomeGuard = require("./real-home-guard.cjs");
 const { readActiveProfile, resolveProfile, loadSkillsManifest, 
@@ -48,7 +53,7 @@ const { readActiveProfile, resolveProfile, loadSkillsManifest,
 CAPABILITY_SKILL_MARKER, } = installProfiles;
 const clusters_cjs_1 = require("./clusters.cjs");
 // #2870: `isGlobalScope` centralizes the `scope === 'global'` boolean
-// projection `applySurface` needs at `_computePathPrefix`'s `isGlobal:
+// projection `applySurface` needs at `computePathPrefix`'s `isGlobal:
 // boolean` boundary (see its doc comment in install-scope.cts for why the
 // projection is centralized rather than eliminated).
 const install_scope_cjs_1 = require("./install-scope.cjs");
@@ -316,12 +321,87 @@ function resolveSurface(runtimeConfigDir, manifest, clusterMap, registry, surfac
 // Apply
 // ---------------------------------------------------------------------------
 /**
+ * What applySurface writes to stderr when re-recording install-manifest hashes fails (#6331),
+ * so the next install may report the re-staged files as local patches.
+ */
+const MANIFEST_RECORD_WARNINGS = Object.freeze({
+    conflict: 'surface: gsd-file-manifest.json changed while skills were re-staged (a concurrent install?), '
+        + 'so their hashes were not re-recorded. The next install may report those skills as locally '
+        + 'modified and back them up to gsd-local-patches/.\n',
+    unavailable: 'surface: gsd-file-manifest.json could not be read or written after skills were re-staged, '
+        + 'so their hashes were not re-recorded. The next install may report those skills as locally '
+        + 'modified and back them up to gsd-local-patches/.\n',
+});
+/**
+ * #6331: the install manifest entries for files under the destinations a
+ * surface apply is about to sync, each with its pre-sync hash, for
+ * recordManifestFileHashes. Keys resolve through resolveManifestKeyPath, the
+ * resolver the installer's local-patch scan uses, so a hostile key, a symlink
+ * and a Codex skills root outside the config dir are handled the same way.
+ * Empty when the manifest is absent or not the documented shape.
+ */
+function manifestEntriesUnder(layout, kinds) {
+    let files;
+    try {
+        files = JSON.parse(node_fs_1.default.readFileSync(node_path_1.default.join(layout.configDir, INSTALL_MANIFEST_FILE_NAME), 'utf8'))?.['files'];
+    }
+    catch {
+        return [];
+    }
+    if (!files || typeof files !== 'object' || Array.isArray(files))
+        return [];
+    const redirect = installEngine.manifestSkillsRedirect(layout.runtime, layout, layout.configDir);
+    // Lexical containment: the dests are not realpath-resolved by the sync either.
+    const dests = kinds.map((k) => node_path_1.default.resolve(k.dest));
+    const entries = [];
+    for (const key of Object.keys(files)) {
+        // The destination test runs on the lexical path the key names, before the
+        // resolver's per-component lstat walk, so a key outside every synced
+        // destination costs no lstat (#6331). The redirect is chosen as the
+        // resolver chooses it: the config-dir path is missing and the redirected
+        // one exists. The resolver can still refuse a redirect that crosses a
+        // symlink and fall back to the missing config-dir path; that path has no
+        // pre-apply hash, so the recorder never writes its entry.
+        const rel = installEngine.normalizeInstallRelativePath(key);
+        if (rel === null)
+            continue;
+        let lexical = node_path_1.default.resolve(layout.configDir, rel);
+        if (redirect && rel.startsWith(redirect.prefix) && !node_fs_1.default.existsSync(lexical)) {
+            const redirected = node_path_1.default.resolve(redirect.root, rel.slice(redirect.prefix.length));
+            if (node_fs_1.default.existsSync(redirected))
+                lexical = redirected;
+        }
+        if (!dests.some((d) => (0, security_cjs_1.tryWithinRootLexical)(lexical, d) !== null))
+            continue;
+        const ref = installEngine.resolveManifestKeyPath(layout.configDir, key, redirect);
+        if (ref === null)
+            continue;
+        entries.push({ path: ref.fullPath, preHash: (0, install_manifest_record_cjs_1.tryFileHash)(ref.fullPath), key });
+    }
+    return entries;
+}
+/**
  * Re-stage the active surface using the resolved layout.
  * Iterates layout.kinds and syncs each artifact kind to its destination.
  */
 function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, opts, deps = {}) {
     if (node_path_1.default.resolve(runtimeConfigDir) !== node_path_1.default.resolve(layout.configDir)) {
         throw new TypeError('applySurface runtimeConfigDir must match layout.configDir');
+    }
+    // #3712: the dest selection below prefers `kind.home` over layout.configDir and
+    // then hands it to the destructive _syncGsdDir, so surface apply is a third
+    // escape route into the developer's real home alongside install/uninstall.
+    testHomeGuard.assertTestHomeSandboxed('applySurface', layout.runtime, layout.kinds, {
+        os: deps.os, env: deps.env,
+    });
+    const skillManifest = normalizeSkillManifest(layout.configDir, manifest);
+    // #6689: a manifest with no skill stems resolves every profile to an empty surface and would have
+    // restaged, pruned and rewritten state from nothing. Refuse before resolving, staging, copying or
+    // writing anything. Read-only callers (listSurface/resolveSurface) keep the lenient normalization.
+    if (![...skillManifest.keys()].some((key) => typeof key === 'string' && !key.startsWith('_calls_agents_'))) {
+        throw new Error('applySurface refused: the skill manifest is empty or unusable (no skill entries), so no surface can be derived and nothing was changed. ' +
+            'Pass a Map of skill stem to required stems built with loadSkillsManifest(findInstallSourceRoot(runtimeConfigDir)); ' +
+            `if the install source is missing or incomplete, install or upgrade gsd-core (\`npm i -g ${package_identity_cjs_1.PACKAGE_NAME}\`) before materializing this surface.`);
     }
     // #5637: re-staged commands and skills keep the typed-text terminator nonce the install wrote,
     // when it wrote one; this process is not an installer, so nothing armed it.
@@ -331,13 +411,6 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
         (0, args_terminator_cjs_1.armArgsNonce)(layout.configDir, true);
     else
         (0, args_terminator_cjs_1.disarmArgsNonce)();
-    // #3712: the dest selection below prefers `kind.home` over layout.configDir and
-    // then hands it to the destructive _syncGsdDir, so surface apply is a third
-    // escape route into the developer's real home alongside install/uninstall.
-    testHomeGuard.assertTestHomeSandboxed('applySurface', layout.runtime, layout.kinds, {
-        os: deps.os, env: deps.env,
-    });
-    const skillManifest = normalizeSkillManifest(layout.configDir, manifest);
     const hasCandidateState = opts !== undefined && Object.prototype.hasOwnProperty.call(opts, 'surfaceState');
     const candidateState = hasCandidateState ? (opts.surfaceState ?? null) : undefined;
     const resolved = resolveSurface(layout.configDir, skillManifest, clusterMap, registry, candidateState);
@@ -358,7 +431,7 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
     // (unlike the old inline `undefined === 'global'`, which silently
     // evaluated to `false`) — the default is what makes an undefined scope
     // resolve to `'global'` here, exactly as it did before. `isGlobalScope`
-    // then projects the defaulted value to the boolean `_computePathPrefix`'s
+    // then projects the defaulted value to the boolean `computePathPrefix`'s
     // existing `isGlobal: boolean` API requires.
     const _isGlobal = (0, install_scope_cjs_1.isGlobalScope)(layout.scope ?? 'global');
     const _isOpencode = (0, runtime_name_policy_cjs_1.hostBehaviorsFor)(layout.runtime).opencodePathPrefix === true;
@@ -367,7 +440,7 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
     // A later gsd-tools surface apply runs in another process, so it must reuse
     // the persisted, root-relative prefix the installer actually emitted.
     const _relativeIncludePrefix = readRelativeIncludePrefix(runtimeConfigDir);
-    const _pathPrefix = runtimeArtifactConversion._computePathPrefix({ isGlobal: _isGlobal, isOpencode: _isOpencode, isWindowsHost: _isWindowsHost, resolvedTarget: _resolvedTarget, homeDir: _homeDir, projectRelative: !_isGlobal && typeof _relativeIncludePrefix === 'string', projectRelativePath: _relativeIncludePrefix, localDirName: runtimeArtifactConversion._localIncludeDirName(layout.runtime) });
+    const _pathPrefix = runtimeArtifactConversion.computePathPrefix({ isGlobal: _isGlobal, isOpencode: _isOpencode, isWindowsHost: _isWindowsHost, resolvedTarget: _resolvedTarget, homeDir: _homeDir, projectRelative: !_isGlobal && typeof _relativeIncludePrefix === 'string', projectRelativePath: _relativeIncludePrefix, localDirName: runtimeArtifactConversion._localIncludeDirName(layout.runtime) });
     const _attribution = opts?.resolveAttribution ? opts.resolveAttribution(layout.runtime) : undefined;
     // #2875 Part 2 (row I1): layout.configDir is this call's install root.
     const agentCtx = { runtime: layout.runtime, pathPrefix: _pathPrefix, attribution: _attribution, targetDir: layout.configDir };
@@ -432,12 +505,50 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
             const dest = assertDestWithinConfigHome(installRoot, kind.destSubpath);
             stagedKinds.push({ kind, staged, dest });
         }
+        // Under `gsd_run`, one path of one kind that a link moves ends the apply before the first write (#7875).
+        for (const item of stagedKinds) {
+            const installRoot = runtimeArtifactInstallPlan.resolveRuntimeArtifactInstallRoot(layout.configDir, item.kind);
+            for (const written of syncedPaths(item.staged, item.dest, item.kind, layout.runtime)) {
+                (0, shell_command_projection_cjs_1.platformAssertWritable)(written, installRoot);
+            }
+        }
         // Do not mutate installed artifacts until every kind has staged
         // successfully. A missing source provider therefore leaves both artifacts
         // and the persisted surface state untouched.
         retiredArtifactCleanup.pruneRetiredRuntimeArtifacts(layout.runtime, layout.configDir);
-        for (const item of stagedKinds) {
-            _syncGsdDir(item.staged, item.dest, item.kind, skillManifest, layout.runtime);
+        // #6331: the sync rewrites installed files the install manifest records
+        // (a capability's new skill text after `capability set`). Re-record the
+        // ones GSD still owned, as `effort sync --apply` does (#5683), or the next
+        // install reports them as local patches.
+        // Recorded in a finally, so a sync that fails part-way still records the
+        // destinations it finished. An entry under a destination the sync failed
+        // in or never reached keeps its entry: its file may have been edited
+        // meanwhile, and recording that edit would hide it from the next install.
+        const recordedBeforeSync = manifestEntriesUnder(layout, stagedKinds);
+        const finished = new Set();
+        try {
+            for (const item of stagedKinds) {
+                const installRoot = runtimeArtifactInstallPlan.resolveRuntimeArtifactInstallRoot(layout.configDir, item.kind);
+                _syncGsdDir(item.staged, item.dest, item.kind, skillManifest, layout.runtime, installRoot);
+                finished.add(node_path_1.default.resolve(item.dest));
+            }
+        }
+        finally {
+            const dests = stagedKinds.map((item) => node_path_1.default.resolve(item.dest));
+            const reached = recordedBeforeSync.filter((entry) => {
+                // Recorded only when the entry is under at least one destination and every destination
+                // it is under finished. An entry under no destination (a redirect the resolver refused,
+                // which fell back to a config-dir path) is excluded here, not left to its null preHash.
+                const matching = dests.filter((d) => (0, security_cjs_1.tryWithinRootLexical)(entry.path, d) !== null);
+                return matching.length > 0 && matching.every((d) => finished.has(d));
+            });
+            const recorded = (0, install_manifest_record_cjs_1.recordManifestFileHashesResult)(layout.configDir, reached);
+            if (recorded === 'conflict') {
+                process.stderr.write(MANIFEST_RECORD_WARNINGS.conflict);
+            }
+            else if (recorded === 'unavailable' && reached.length > 0) {
+                process.stderr.write(MANIFEST_RECORD_WARNINGS.unavailable);
+            }
         }
         if (hasCandidateState) {
             if (candidateState === null) {
@@ -463,7 +574,8 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
  *
  * Removes every directory in `skillsDir` that is GSD-owned but NOT listed
  * in `retainedNames`. User-owned dirs (not matching the GSD ownership criteria)
- * are always preserved.
+ * are always preserved. A user-owned dir (isUserOwnedSkillDir) is kept before
+ * any criterion below, and named on stderr when it carries the capability marker.
  *
  * Ownership criteria:
  *   - Non-empty prefix (e.g. 'gsd-'): dir name starts with that prefix AND
@@ -475,10 +587,9 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
  *     that match the prefix but satisfy NEITHER are treated as user-owned and
  *     preserved — this prevents data loss for user-created gsd-* directories.
  *     A warning is written to stderr when such a dir is encountered.
- *   - Empty prefix (Hermes): dir name appears as a canonical skill stem in the
- *     manifest. User dirs not in the manifest are preserved. (Hermes does not
- *     yet stage third-party capability skills, so the marker check does not
- *     apply on this path.)
+ *   - Empty prefix: dir name appears as a canonical skill stem in the
+ *     manifest. User dirs not in the manifest are preserved. (No runtime
+ *     declares an empty prefix today; the marker check does not apply here.)
  *   - Empty prefix without manifest, or manifest not a Map: conservative; no
  *     dirs are removed.
  *
@@ -487,12 +598,14 @@ function applySurface(runtimeConfigDir, layout, manifest, clusterMap, registry, 
  *
  * @param skillsDir        directory that contains the gsd-STEM sub-dirs
  * @param retainedNames    set of directory names to keep (e.g. 'gsd-help')
- * @param prefix           GSD dir prefix, e.g. 'gsd-' (or '' for Hermes)
- * @param manifest         optional; required for Hermes empty-prefix case
+ * @param prefix           GSD dir prefix, e.g. 'gsd-' (or '')
+ * @param manifest         optional; required for the empty-prefix case
  *                         and for manifest-membership gate in prefixed case.
  *                         Must be a Map; any other type is treated as missing.
+ * @param below            optional; the install root that each removal must stay in under
+ *                         `gsd_run` (#7875)
  */
-function pruneSkillDirs(skillsDir, retainedNames, prefix, manifest) {
+function pruneSkillDirs(skillsDir, retainedNames, prefix, manifest, below) {
     if (!node_fs_1.default.existsSync(skillsDir))
         return;
     // Finding 2: guard against callers passing a truthy non-Map as manifest.
@@ -505,8 +618,27 @@ function pruneSkillDirs(skillsDir, retainedNames, prefix, manifest) {
         : null;
     for (const entry of node_fs_1.default.readdirSync(skillsDir)) {
         const entryPath = node_path_1.default.join(skillsDir, entry);
-        if (!node_fs_1.default.statSync(entryPath).isDirectory())
+        // A link that cannot be followed (dangling, or looping) is not a directory
+        // GSD wrote, and it must not end the prune.
+        let isDirectory;
+        try {
+            isDirectory = node_fs_1.default.statSync(entryPath).isDirectory();
+        }
+        catch (err) {
+            const { code } = err;
+            if (code !== 'ENOENT' && code !== 'ELOOP') {
+                process.stderr.write(`surface: cannot stat ${entryPath}, leaving it (${code})\n`);
+            }
             continue;
+        }
+        if (!isDirectory)
+            continue;
+        // The user's own dir is never pruned, whatever marker an older install left
+        // in it: generate-dev-preferences rewrites SKILL.md there with the user's text.
+        if (installProfiles.isUserOwnedSkillDir(entry)) {
+            installProfiles.warnMarkedUserSkillDir(entryPath);
+            continue;
+        }
         let isGsdOwned;
         if (prefix !== '') {
             if (!entry.startsWith(prefix)) {
@@ -571,12 +703,44 @@ function pruneSkillDirs(skillsDir, retainedNames, prefix, manifest) {
         if (retainedNames.has(entry))
             continue; // GSD-owned and in retain set
         try {
-            node_fs_1.default.rmSync(entryPath, { recursive: true, force: true });
+            (0, shell_command_projection_cjs_1.platformRemoveSync)(entryPath, { recursive: true, force: true }, below);
         }
         catch (err) {
             process.stderr.write(`surface: failed to prune ${entryPath}: ${err.message}\n`);
         }
     }
+}
+/** True when the destination folder of a commands or agents kind is GSD's own, so names get no prefix. */
+function isNamespacedKind(kindName, kind, kindPrefix) {
+    const destSubpath = (typeof kind === 'object' && kind !== null && kind.destSubpath) ? kind.destSubpath : '';
+    return runtimeArtifactLayout.isNamespacedByDir(kindName, destSubpath, kindPrefix);
+}
+/**
+ * Each staged file of a commands or agents kind, with the name that it gets in the destination.
+ * #1575 / #2103: agent files are renamed .md -> <agentFileExtension> at copy time when the runtime's
+ * descriptor declares hostBehaviors.agentFileExtension (e.g. copilot's '.agent.md'), mirroring
+ * install-engine.cts's staged-copy loop (`_copyStaged`). Other runtimes keep the staged filename.
+ */
+function flatDestNames(stagedDir, kind, runtime) {
+    const kindName = (typeof kind === 'string') ? kind : kind.kind;
+    const kindPrefix = (typeof kind === 'object' && kind !== null) ? kind.prefix : 'gsd-';
+    const agentExt = runtime ? runtimeArtifactConversion.agentFileExtensionFor(runtime) : undefined;
+    const namespacedByDir = isNamespacedKind(kindName, kind, kindPrefix);
+    return node_fs_1.default.readdirSync(stagedDir).filter(f => f.endsWith('.md')).map((file) => [
+        file,
+        agentExt && kindName === 'agents'
+            ? file.replace(/\.md$/, agentExt)
+            : (kindName === 'agents' || namespacedByDir) ? file : `${kindPrefix}${file.slice(0, -3)}.md`,
+    ]);
+}
+/** The destination folder of a kind, and each path below it that `_syncGsdDir` writes for the staged names. */
+function syncedPaths(stagedDir, destDir, kind, runtime) {
+    if (!node_fs_1.default.existsSync(stagedDir))
+        return [destDir];
+    const names = kind.kind === 'skills' || kind.kind === 'kimi-agents'
+        ? node_fs_1.default.readdirSync(stagedDir, { recursive: true })
+        : flatDestNames(stagedDir, kind, runtime).map(([, destName]) => destName);
+    return [destDir, ...names.map((name) => node_path_1.default.join(destDir, name))];
 }
 /**
  * Sync destination directory from staged source.
@@ -591,21 +755,14 @@ function pruneSkillDirs(skillsDir, retainedNames, prefix, manifest) {
  * user-owned dirs. GSD-owned = stem in manifest; removal targets = in manifest AND
  * not in staged set. User-owned (not in manifest) are always preserved.
  */
-function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
+function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime, below) {
     if (!node_fs_1.default.existsSync(stagedDir))
         return;
-    node_fs_1.default.mkdirSync(destDir, { recursive: true });
+    // Under `gsd_run` each write and removal stays below the install root `below`, links followed.
+    (0, shell_command_projection_cjs_1.platformEnsureDir)(destDir, undefined, below);
     // Normalize: allow legacy string context for backward-compat with internal callers
     const kindName = (typeof kind === 'string') ? kind : kind.kind;
     const kindPrefix = (typeof kind === 'object' && kind !== null) ? kind.prefix : 'gsd-';
-    // #1575 / #2103: agent files are renamed .md -> <agentFileExtension> at copy
-    // time when the runtime's descriptor declares hostBehaviors.agentFileExtension
-    // (e.g. copilot's '.agent.md'), mirroring install-engine.cts's staged-copy
-    // loop (`_copyStaged`) — ONE descriptor read shared by both surfaces instead
-    // of a duplicated hardcoded `runtime === 'copilot'` literal. Other runtimes
-    // (no agentFileExtension declared) keep the staged filename verbatim.
-    const _agentExt = runtime ? runtimeArtifactConversion.agentFileExtensionFor(runtime) : undefined;
-    const isRenamedAgents = !!_agentExt && kindName === 'agents';
     if (kindName === 'kimi-agents') {
         // #4211: Kimi's managed tree is `gsd.yaml` + `gsd.md` + `subagents/gsd-*.{yaml,md}`
         // (runtime-artifact-layout.cts kimiAgentsKind), and install copies it
@@ -616,7 +773,7 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
         // re-applies kind.prefix to a name that already carries it). A surface
         // change could therefore corrupt Kimi's installed artifacts while still
         // reporting success.
-        node_fs_1.default.cpSync(stagedDir, destDir, { recursive: true });
+        (0, shell_command_projection_cjs_1.platformCopyTreeSync)(stagedDir, destDir, below);
         // Prune GSD-owned files the new surface no longer stages, with exactly the
         // ownership rule install's _removeGsdEntries applies to this kind: the two
         // root files, and `gsd-`-prefixed .yaml/.md under subagents/. Everything
@@ -625,7 +782,7 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
         for (const fileName of ['gsd.yaml', 'gsd.md']) {
             if (!_rootStaged.has(fileName)) {
                 try {
-                    node_fs_1.default.rmSync(node_path_1.default.join(destDir, fileName), { force: true });
+                    (0, shell_command_projection_cjs_1.platformRemoveSync)(node_path_1.default.join(destDir, fileName), { force: true }, below);
                 }
                 catch { /* ignore */ }
             }
@@ -646,7 +803,7 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
                 if (_stagedSubagents.has(entry.name))
                     continue;
                 try {
-                    node_fs_1.default.rmSync(node_path_1.default.join(_destSubagentsDir, entry.name), { force: true });
+                    (0, shell_command_projection_cjs_1.platformRemoveSync)(node_path_1.default.join(_destSubagentsDir, entry.name), { force: true }, below);
                 }
                 catch { /* ignore */ }
             }
@@ -662,11 +819,11 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
         // Copy missing dirs from staged to dest (always overwrite to ensure content is current)
         for (const dirName of stagedDirs) {
             const destSubDir = node_path_1.default.join(destDir, dirName);
-            node_fs_1.default.cpSync(node_path_1.default.join(stagedDir, dirName), destSubDir, { recursive: true });
+            (0, shell_command_projection_cjs_1.platformCopyTreeSync)(node_path_1.default.join(stagedDir, dirName), destSubDir, below);
         }
         // Prune GSD-owned dirs that are no longer in the staged set.
         // pruneSkillDirs() is the single point of truth for this logic.
-        pruneSkillDirs(destDir, stagedDirs, kindPrefix, manifest);
+        pruneSkillDirs(destDir, stagedDirs, kindPrefix, manifest, below);
     }
     else {
         // commands / agents kind: mirror installRuntimeArtifacts (_copyStaged /
@@ -680,17 +837,10 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
         // Single source of truth: runtimeArtifactLayout.isNamespacedByDir (#2871
         // Phase 2 review finding — this rule previously drifted independently
         // across install-engine.cts / surface.cts / runtime-artifact-layout.cts).
-        const kindDestSubpath = (typeof kind === 'object' && kind !== null && kind.destSubpath) ? kind.destSubpath : '';
-        const namespacedByDir = runtimeArtifactLayout.isNamespacedByDir(kindName, kindDestSubpath, kindPrefix);
-        const stagedFiles = node_fs_1.default.readdirSync(stagedDir).filter(f => f.endsWith('.md'));
+        const namespacedByDir = isNamespacedKind(kindName, kind, kindPrefix);
         const stagedDestNames = new Set();
-        for (const file of stagedFiles) {
-            const destName = isRenamedAgents
-                ? file.replace(/\.md$/, _agentExt)
-                : (kindName === 'agents' || namespacedByDir)
-                    ? file
-                    : `${kindPrefix}${file.slice(0, -3)}.md`;
-            node_fs_1.default.copyFileSync(node_path_1.default.join(stagedDir, file), node_path_1.default.join(destDir, destName));
+        for (const [file, destName] of flatDestNames(stagedDir, kind, runtime)) {
+            (0, shell_command_projection_cjs_1.platformCopyFileSync)(node_path_1.default.join(stagedDir, file), node_path_1.default.join(destDir, destName), undefined, below);
             stagedDestNames.add(destName);
         }
         // Prune stale GSD-owned files not in the staged set, preserving user-owned files
@@ -707,7 +857,7 @@ function _syncGsdDir(stagedDir, destDir, kind, manifest, runtime) {
                     continue;
                 if (!stagedDestNames.has(file)) {
                     try {
-                        node_fs_1.default.unlinkSync(node_path_1.default.join(destDir, file));
+                        (0, shell_command_projection_cjs_1.platformRemoveSync)(node_path_1.default.join(destDir, file), {}, below);
                     }
                     catch { /* ignore */ }
                 }
@@ -761,4 +911,5 @@ module.exports = {
     // Exported for testing and for callers that need stand-alone pruning
     pruneSkillDirs,
     _syncGsdDir,
+    MANIFEST_RECORD_WARNINGS,
 };

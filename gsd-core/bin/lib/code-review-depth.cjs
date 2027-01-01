@@ -230,7 +230,7 @@ function resolveCodeReviewDepth(input) {
             invalidFlagDepth: true,
         });
     }
-    const normalizedFiles = files.map((f) => normalizeRelPath(f, repoRoot));
+    const normalizedFiles = [...files, ...(input.aliases ?? [])].map((f) => normalizeRelPath(f, repoRoot));
     let best = null;
     let bestTierIndex = -1;
     for (const rule of rules) {

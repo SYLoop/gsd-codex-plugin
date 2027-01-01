@@ -3,9 +3,9 @@
  * Complexity-triggered refactor extension point — analyzer, evaluator, and
  * baseline persistence (issue #1953).
  *
- * LEAF MODULE — imports ONLY: node:fs, node:path, and the zero-import leaf
- * frontmatter-fence.cjs (the one frontmatter fence owner, read by parseProposal). No other
- * src/ imports.
+ * LEAF MODULE — imports ONLY: node:fs, node:path, the zero-import leaf
+ * frontmatter-fence.cjs (the one frontmatter fence owner, read by parseProposal) and
+ * shell-command-projection.cjs (the guarded writes of `gsd_run`, #7875). No other src/ imports.
  *
  * Pipeline: analyzeSource (decision-point complexity per function, via
  * stripLiterals to blank comments/string/regex content while preserving
@@ -52,6 +52,7 @@ exports.writeBaseline = writeBaseline;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const frontmatter_fence_cjs_1 = require("./frontmatter-fence.cjs");
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 // ─── Constants ─────────────────────────────────────────────────────────────
 exports.BASELINE_FILE_NAME = 'complexity-baseline.json'; // under .planning/
 exports.PROPOSAL_SUFFIX = '-REFACTOR.md'; // ${PHASE_DIR}/${PADDED}-REFACTOR.md
@@ -1163,30 +1164,52 @@ function readBaseline(planningDir, deps = {}) {
  * Never throws.
  */
 function writeBaseline(planningDir, baseline, deps = {}) {
-    const fsImpl = deps.fs ?? node_fs_1.default;
+    // An injected fs takes each write. Without one, each write goes through the guarded seam (#7875).
+    const injected = deps.fs;
+    const exists = (dir) => (injected ?? node_fs_1.default).existsSync(dir);
+    const ensureDir = (dir) => {
+        if (injected)
+            injected.mkdirSync(dir, { recursive: true });
+        else
+            (0, shell_command_projection_cjs_1.platformEnsureDir)(dir);
+    };
+    const write = (file, data) => {
+        if (injected)
+            injected.writeFileSync(file, data, 'utf8');
+        else
+            (0, shell_command_projection_cjs_1.platformWriteInPlaceSync)(file, data, 'utf8');
+    };
+    const rename = (from, to) => {
+        if (injected)
+            renameWithRetry(injected, from, to);
+        else
+            (0, shell_command_projection_cjs_1.retryRenameSync)(from, to);
+    };
+    const remove = (file) => {
+        try {
+            if (injected)
+                injected.unlinkSync(file);
+            else
+                (0, shell_command_projection_cjs_1.platformRemoveSync)(file, { force: true });
+        }
+        catch { /* best-effort cleanup */ }
+    };
     const p = baselinePath(planningDir);
     const tmp = `${p}.${process.pid}.tmp`;
     try {
-        if (!fsImpl.existsSync(planningDir)) {
-            fsImpl.mkdirSync(planningDir, { recursive: true });
-        }
-        fsImpl.writeFileSync(tmp, JSON.stringify(baseline, null, 2), 'utf8');
+        if (!exists(planningDir))
+            ensureDir(planningDir);
+        write(tmp, JSON.stringify(baseline, null, 2));
     }
     catch {
-        try {
-            fsImpl.unlinkSync(tmp);
-        }
-        catch { /* best-effort cleanup */ }
+        remove(tmp);
         return { ok: false, reason: exports.REASON.REFACTOR_BASELINE_WRITE_FAILED };
     }
     try {
-        renameWithRetry(fsImpl, tmp, p);
+        rename(tmp, p);
     }
     catch {
-        try {
-            fsImpl.unlinkSync(tmp);
-        }
-        catch { /* best-effort cleanup */ }
+        remove(tmp);
         return { ok: false, reason: exports.REASON.REFACTOR_BASELINE_WRITE_FAILED };
     }
     return { ok: true };

@@ -490,13 +490,13 @@ const COVERED = {
     // local was 69.7% — timeout inflation. Floor = 54 - 2 margin.
     // CI run 33012034388 (2026-08-25, #3881 ratchet): measured 75.51%. Floor =
     // floor(75.51) - 1 = 74.
-    minScore: 74,
+    minScore: 79,
   },
   'active-workstream-store': {
     cjs: 'gsd-core/bin/lib/active-workstream-store.cjs',
-    // CI run 33012034388 (2026-08-25, #3881 ratchet): measured 87.42%. Floor =
-    // floor(87.42) - 1 = 86.
-    minScore: 86,
+    // CI run 52846880938 (2026-12-30, #7975): measured 95.14% with the new pointer tests. Floor =
+    // floor(95.14) - 1 = 94.
+    minScore: 94,
   },
   'core-utils': {
     cjs: 'gsd-core/bin/lib/core-utils.cjs',
@@ -663,13 +663,19 @@ const COVERED = {
   },
   // #4998 review (trek-e 5563202317 Nit 6, 5608265301 Minor 4): the STATE.md and
   // planning-document field readers and writers #4998 grew.
-  // state-document: CI run 39742269013 (job 119702274448) measured 50.47% in a 94-minute
-  // job. floor(50.47) - 1 = 49 is below the range minimum, so minScore stays at 50.
-  // 140 is about 1.5x the measured job time.
+  // state-document: #7010 (PR #7034, CI run 47688007074, job 146261770457) measured 55.02%;
+  // floor(55.02) - 1 = 54 (up from #4998's 50.47% / floor 50 in a 94-minute job).
+  // #7457 (PR #7466) set 66 from a prediction. #7510: CI run 52140844146, job 161229441276
+  // measured 54.18% (1580 detected of 2916, 746 without coverage), because the tests of the
+  // section operations were in state.test.cjs, which this shard does not run. Their direct tests
+  // are in state-document.test.cjs now. With them, PR #7873's CI run 52641621360, job 162905030379
+  // measured 80.11% (2336 detected of 2916, 61 without coverage); floor(80.11) - 1 = 79.
+  // That job ran 2855 covered mutants in 105 minutes. Job 161229441276 needed 127 for only 2170;
+  // on a runner that slow 2855 take about 167 minutes, and 255 is about 1.5x that.
   'state-document': {
     cjs: 'gsd-core/bin/lib/state-document.cjs',
-    minScore: 50,
-    timeoutMinutes: 140,
+    minScore: 79,
+    timeoutMinutes: 255,
   },
   // planning-document.test.cjs requires the module through a MODULE_PATH constant, which
   // the require derivation cannot follow; frontmatter-fence.test.cjs requires it directly

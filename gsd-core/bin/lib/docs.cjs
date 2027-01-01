@@ -61,7 +61,8 @@ function hasGsdMarker(filePath) {
  * Recursively scan the project root (immediate .md files) and docs/ directory
  * (up to 4 levels deep) for Markdown files, excluding dirs in SKIP_DIRS.
  */
-function scanExistingDocs(cwd) {
+function scanExistingDocs(ctx) {
+    const cwd = ctx.projectRoot;
     const MAX_DEPTH = 4;
     const results = [];
     function walkDir(dir, depth) {
@@ -123,10 +124,11 @@ function scanExistingDocs(cwd) {
  * Detect project type signals from the filesystem and package.json.
  * All checks are best-effort and never throw.
  */
-function detectProjectType(cwd) {
+function detectProjectType(ctx) {
+    const cwd = ctx.projectRoot;
     const exists = (rel) => {
         try {
-            return pathExistsInternal(cwd, rel);
+            return pathExistsInternal(ctx, rel);
         }
         catch {
             return false;
@@ -177,10 +179,10 @@ function detectProjectType(cwd) {
 /**
  * Detect known documentation tooling in the project.
  */
-function detectDocTooling(cwd) {
+function detectDocTooling(ctx) {
     const exists = (rel) => {
         try {
-            return pathExistsInternal(cwd, rel);
+            return pathExistsInternal(ctx, rel);
         }
         catch {
             return false;
@@ -199,7 +201,9 @@ function detectDocTooling(cwd) {
  * Extract monorepo workspace globs from pnpm-workspace.yaml, package.json
  * workspaces, or lerna.json.
  */
-function detectMonorepoWorkspaces(cwd) {
+function detectMonorepoWorkspaces(ctx) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'detectMonorepoWorkspaces');
+    const cwd = ctx.projectRoot;
     // pnpm-workspace.yaml
     const pnpmRaw = (0, shell_command_projection_cjs_1.platformReadSync)(node_path_1.default.join(cwd, 'pnpm-workspace.yaml'));
     if (pnpmRaw) {
@@ -245,17 +249,18 @@ function detectMonorepoWorkspaces(cwd) {
  * @example
  * node gsd-tools.cjs docs-init --raw
  */
-function cmdDocsInit(cwd, raw) {
-    const rootCtx = (0, project_context_cjs_1.contextForRoot)(cwd);
-    const config = loadConfig(rootCtx);
+function cmdDocsInit(ctx, raw) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdDocsInit');
+    const cwd = ctx.projectRoot;
+    const config = loadConfig(ctx);
     const result = {
-        doc_writer_model: resolveModelInternal(rootCtx, 'gsd-doc-writer'),
+        doc_writer_model: resolveModelInternal(ctx, 'gsd-doc-writer'),
         commit_docs: (config.commit_docs === undefined ? false : config.commit_docs),
-        existing_docs: scanExistingDocs(cwd),
-        project_type: detectProjectType(cwd),
-        doc_tooling: detectDocTooling(cwd),
-        monorepo_workspaces: detectMonorepoWorkspaces(cwd),
-        planning_exists: pathExistsInternal(cwd, '.planning'),
+        existing_docs: scanExistingDocs(ctx),
+        project_type: detectProjectType(ctx),
+        doc_tooling: detectDocTooling(ctx),
+        monorepo_workspaces: detectMonorepoWorkspaces(ctx),
+        planning_exists: pathExistsInternal(ctx, '.planning'),
     };
     // Inject project_root and agent installation status (mirrors withProjectRoot in init.cjs)
     result['project_root'] = cwd;

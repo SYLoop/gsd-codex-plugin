@@ -19,6 +19,7 @@ exports.summarizeInstallerMigrationResult = summarizeInstallerMigrationResult;
 exports.classifyPromptUserAction = classifyPromptUserAction;
 exports.resolveInstallerMigrationPromptsForNonTty = resolveInstallerMigrationPromptsForNonTty;
 exports.assertInstallerMigrationsUnblocked = assertInstallerMigrationsUnblocked;
+const gsd_hook_call_cjs_1 = require("./gsd-hook-call.cjs");
 exports.RESOLUTION_ENV_VAR = 'GSD_INSTALLER_MIGRATION_RESOLVE';
 const VALID_CHOICES = ['keep', 'remove'];
 // #3628: explicit whitelist of bundled hook files shipped in the npm
@@ -28,44 +29,14 @@ const VALID_CHOICES = ['keep', 'remove'];
 // matches user-authored custom hooks and retired bundled hooks from prior
 // versions, and auto-removing those is silent data loss.
 //
+// The names come from the hook-call module's list of shipped hooks (#7539),
+// without its `.cmd` entries: the installer generates those on Windows, they
+// are not files of the distribution's `hooks/`.
+//
 // The bug-3628 regression guard asserts this Set stays aligned with the
 // on-disk `hooks/` directory in both directions: whitelist-but-missing
 // AND shipped-but-not-whitelisted both fail CI.
-exports.BUNDLED_GSD_HOOK_FILES = Object.freeze(new Set([
-    'hooks/gsd-agent-isolation-guard.js',
-    'hooks/gsd-check-update-worker.js',
-    'hooks/gsd-check-update.js',
-    'hooks/gsd-config-reload.js',
-    'hooks/gsd-context-monitor.js',
-    'hooks/gsd-cursor-post-tool.js',
-    'hooks/gsd-cursor-pre-tool.js',
-    'hooks/gsd-cursor-session-start.js',
-    'hooks/gsd-cursor-stop.js',
-    'hooks/gsd-cursor-subagent-start.js',
-    'hooks/gsd-cursor-subagent-stop.js',
-    // Windsurf/Cascade blocking hooks — registered by writeWindsurfHooksJson (#2100).
-    'hooks/gsd-windsurf-pre-write.js',
-    'hooks/gsd-windsurf-pre-command.js',
-    'hooks/gsd-ensure-canonical-path.js',
-    'hooks/gsd-graphify-update.sh',
-    // #3662: portable node resolver staged into hooks/ (not itself a lifecycle
-    // hook — managed JS hook commands route through it under --portable-hooks).
-    'hooks/gsd-node-runner.sh',
-    // #5465: SessionStart PATH persistence through $CLAUDE_ENV_FILE.
-    'hooks/gsd-path-export.js',
-    'hooks/gsd-phase-boundary.sh',
-    'hooks/gsd-prompt-guard.js',
-    'hooks/gsd-read-guard.js',
-    'hooks/gsd-read-injection-scanner.js',
-    'hooks/gsd-secret-read-guard.js',
-    'hooks/gsd-session-state.sh',
-    'hooks/gsd-statusline.js',
-    'hooks/gsd-update-banner.js',
-    'hooks/gsd-validate-commit.sh',
-    'hooks/gsd-workflow-guard.js',
-    'hooks/gsd-worktree-path-guard.js',
-    'hooks/gsd-write-guard.js',
-]));
+exports.BUNDLED_GSD_HOOK_FILES = Object.freeze(new Set(gsd_hook_call_cjs_1.SHIPPED_HOOK_FILES.filter((file) => !file.endsWith('.cmd')).map((file) => `hooks/${file}`)));
 // ── Internal helpers ──────────────────────────────────────────────────────────
 function installerMigrationActionLabel(action) {
     if (!action || !action.type)

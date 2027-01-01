@@ -60,6 +60,10 @@ const phase_status_cjs_1 = require("../phase-status.cjs");
 // #5291: W030 asks whether a raw report status has a known repair. The lookup is
 // a pure read of a frozen table, so `check` stays free of ambient I/O (§8.1 rule 1).
 const verification_cjs_1 = require("../verification.cjs");
+// #7521: W034 words its list as the `phase remove` refusal does; the function is pure.
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7521: phase-locator.cjs is an export= CommonJS module
+const phaseLocatorMod = require("../phase-locator.cjs");
+const { unfinishedRemovalList } = phaseLocatorMod;
 // ─── W005 — phase directory doesn't follow NN-name format (verify.cts:1893-1902) ─
 function checkW005(snapshot) {
     const diagnostics = [];
@@ -144,7 +148,7 @@ function checkI001(snapshot) {
             diagnostics.push({
                 code: 'I001',
                 severity: SEVERITY.INFO,
-                message: `Phase ${phase.dir} has ${deficit} plan(s) without a matching summary`,
+                message: `Phase ${phase.dir} has ${deficit} plan(s) without a completion record (no SUMMARY.md, or status: blocked)`,
                 remedy: adviseRemedy('May be in progress'),
             });
         }
@@ -161,7 +165,7 @@ function checkW009(snapshot) {
                 code: 'W009',
                 severity: SEVERITY.WARNING,
                 message: `Phase ${entry.dir}: has Validation Architecture in RESEARCH.md but no VALIDATION.md`,
-                remedy: adviseRemedy('Re-run /gsd-plan-phase with --research to regenerate'),
+                remedy: adviseRemedy('Re-run {cmd:plan-phase} with --research to regenerate'),
             });
         }
     }
@@ -200,6 +204,23 @@ function checkW030(snapshot) {
     }
     return diagnostics;
 }
+// ─── W034 — an earlier `phase remove` did not finish (#7521) ───────────────
+//
+// Advise only: whether to move a folder back or delete it depends on which
+// numbers the later phases carry now. The snapshot carries the advice `phase
+// remove` itself gives, which tells that case from the files.
+function checkW034(snapshot) {
+    const { value: left, advice } = snapshot.unfinishedRemovals;
+    if (left.length === 0)
+        return [];
+    return [{
+            code: 'W034',
+            severity: SEVERITY.WARNING,
+            message: `Unfinished phase removal: an earlier removal did not finish and left ${unfinishedRemovalList(left)}. `
+                + 'Later phases may already carry new numbers.',
+            remedy: adviseRemedy(`${advice} \`phase remove\` refuses while one of them is there.`),
+        }];
+}
 // ─── Exports ────────────────────────────────────────────────────────────────
 const RULES = [
     {
@@ -219,7 +240,7 @@ const RULES = [
     {
         code: 'I001',
         severity: SEVERITY.INFO,
-        description: 'Plan without SUMMARY (may be in progress)',
+        description: 'Plan without a completion record: no SUMMARY, or `status: blocked` (may be in progress)',
         repairable: false,
         check: checkI001,
     },
@@ -238,6 +259,13 @@ const RULES = [
         // is rewritten by `--repair`; any other value stays advise-only.
         repairable: true,
         check: checkW030,
+    },
+    {
+        code: 'W034',
+        severity: SEVERITY.WARNING,
+        description: 'An earlier `phase remove` did not finish',
+        repairable: false,
+        check: checkW034,
     },
 ];
 module.exports = { RULES };

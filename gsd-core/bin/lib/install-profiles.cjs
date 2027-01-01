@@ -31,11 +31,13 @@ const frontmatter_fence_cjs_1 = require("./frontmatter-fence.cjs");
 // #2322: reuse the existing pure path-containment seam (ADR-1239 Phase C-2)
 // instead of hand-rolling a new traversal check for capability skill stems.
 const external_descriptor_trust_cjs_1 = require("./external-descriptor-trust.cjs");
+const launcher_text_cjs_1 = require("./launcher-text.cjs");
+const args_terminator_cjs_1 = require("./args-terminator.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- capability-ledger.cjs is an export= CommonJS module
 const capabilityLedger = require("./capability-ledger.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const conversionModule = require("./runtime-artifact-conversion.cjs");
-const { applyAgentPathRewrites: _applyAgentPathRewrites, processAttribution: _processAttribution, normalizeAgentBodyForRuntime: _normalizeAgentBodyForRuntime, readGsdCommandNames: _readGsdCommandNames, deriveAgentName: _deriveAgentName, applyAgentFrontmatterExtensions: _applyAgentFrontmatterExtensions, appendAgentTools: _appendAgentTools, _shieldAgentConverterPrefix, } = conversionModule;
+const { applyAgentPathRewrites: _applyAgentPathRewrites, processAttribution: _processAttribution, rewriteCommandForms: _rewriteCommandForms, readGsdCommandNames: _readGsdCommandNames, deriveAgentName: _deriveAgentName, applyAgentFrontmatterExtensions: _applyAgentFrontmatterExtensions, appendAgentTools: _appendAgentTools, _shieldAgentConverterPrefix, } = conversionModule;
 // #2995 (epic #1671 Phase 6.4): agent bodies join the fragment model. Markers are
 // stripped at emit BEFORE any path rewrite or converter runs, so a `.claude/` ->
 // `.windsurf/` regex can never reach inside a marker attribute and corrupt it —
@@ -45,6 +47,14 @@ const workflowFragmentsModule = require("./workflow-fragments.cjs");
 const { composeWorkflow: _composeWorkflow } = workflowFragmentsModule;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const installModelOverrideResolver = require("./install-model-override-resolver.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6921
+const markdownSectionizerModule = require("./markdown-sectionizer.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6921
+const frontmatterModule = require("./frontmatter.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6921
+const runtimeNamePolicyModule = require("./runtime-name-policy.cjs");
+const { scanFencedBlocks: _scanFencedBlocks } = markdownSectionizerModule;
+const { stripFrontmatter: _stripFrontmatter } = frontmatterModule;
 // ---------------------------------------------------------------------------
 // Profile definitions
 // ---------------------------------------------------------------------------
@@ -127,8 +137,11 @@ function parseRequires(content) {
  * real agent files. Returns all unique `gsd-*` stems found in the body.
  *
  * The caller is responsible for filtering by which agents actually exist —
- * this function returns all syntactically valid `gsd-*` matches.
+ * this function returns all syntactically valid `gsd-*` matches, except the
+ * package and CLI names: a text that names a GSD launcher or package by these
+ * names spawns no agent (#7417).
  */
+const NOT_AGENT_NAMES = new Set(['gsd-core', 'gsd-tools']);
 function parseCallsAgents(content) {
     // Match word-boundary gsd-<stem> patterns; stems are lowercase letters and hyphens.
     // We use a regex that matches `gsd-` followed by one or more lowercase-alpha-or-hyphen chars.
@@ -137,7 +150,7 @@ function parseCallsAgents(content) {
     if (!matches)
         return [];
     // Deduplicate
-    return [...new Set(matches)];
+    return [...new Set(matches)].filter((name) => !NOT_AGENT_NAMES.has(name));
 }
 /**
  * Load the requires: dependency graph from a commands/gsd directory.
@@ -350,6 +363,19 @@ function resolveProfile({ modes, manifest, _profilesOverride, registry, agentMan
     }
     const name = validModes.length === 1 ? validModes[0] : validModes.join(',');
     return { name, skills: unionSkills, agents: unionAgents };
+}
+/**
+ * The profile an install stages under `profileName` (the installer and the install plan).
+ * `core`, and its `--minimal` alias, takes no `requires:` closure over its skills; the
+ * agents those skills spawn still come from the full manifest (#5503).
+ */
+function resolveInstallProfile({ profileName, manifest, registry }) {
+    return resolveProfile({
+        modes: [profileName],
+        manifest: profileName === 'core' ? new Map() : manifest,
+        agentManifest: manifest,
+        registry,
+    });
 }
 // ---------------------------------------------------------------------------
 // Staging — skills
@@ -588,23 +614,22 @@ function transformRouterBodyToNested(converted) {
     return out.join('\n');
 }
 /**
- * #2322 SECURITY: a third-party `capability.json`'s `skills[]` entries are only
- * validated for being STRINGS and not one of the 3 reserved prototype-pollution
- * names (capability-validator.cjs validateFeatureBody, ~line 503) — NOT for
- * non-emptiness and NOT for a safe path-segment shape. `isSafeCapabilitySkillStem`
- * is therefore the SOLE defense against an empty-string, `..`-escaping,
- * separator-carrying, absolute, or NUL-carrying stem reaching a filesystem path
- * as a literal component — not a second defense-in-depth layer on top of any
- * validator-enforced non-emptiness (there is none). Once unioned into
- * resolveSurface's `resolved.skills` (#2045), such a stem must never reach
- * fs.readFileSync/writeFileSync as a literal path component, or it can escape
- * the capabilities root on read (or stageDir on write). Reject anything but a
- * single, ordinary path segment.
+ * #2322 SECURITY: the validator (capability-validator.cjs validateFeatureBody)
+ * only requires `skills[]` entries to be strings other than the 3 reserved
+ * prototype-pollution names, so this is the SOLE defense against an empty,
+ * `..`-escaping, separator-carrying or absolute stem reaching a filesystem path
+ * as a literal component. Once unioned into `resolved.skills` (#2045), such a
+ * stem could escape the capabilities root on read (or stageDir on write).
+ * Reject anything but a single, ordinary path segment. #7472: also refuse, on
+ * every platform so one capability behaves the same everywhere, a name Windows
+ * could resolve to another directory: a character no Windows directory name
+ * holds (`x::$INDEX_ALLOCATION` opens x), a short-name shape (`GSD-DE~1`), or a
+ * format character (some filesystems ignore zero-width ones in names).
  */
 function isSafeCapabilitySkillStem(stem) {
     if (typeof stem !== 'string' || stem.length === 0)
         return false;
-    if (stem.includes('\0'))
+    if (/[<>:"|?*\p{Cc}\p{Cf}]|~\d/u.test(stem))
         return false;
     if (stem === '.' || stem === '..')
         return false;
@@ -686,6 +711,50 @@ function capabilityClusterStems(registry) {
  */
 const CAPABILITY_SKILL_MARKER = '.gsd-capability-skill';
 /**
+ * GSD-prefixed skill dirs the user owns and GSD never reinstalls from source
+ * (#2973). The skills writers snapshot them across the prune and restore them,
+ * and no capability skill may take one of these names.
+ */
+const USER_OWNED_SKILL_DIRS = ['gsd-dev-preferences'];
+/**
+ * Whether `name` can be one of the user's directories on some filesystem: macOS
+ * and Windows fold case (through upper case, which also takes `ſ` to `s`), and
+ * Windows drops trailing dots and spaces.
+ */
+function isUserOwnedSkillDir(name) {
+    const folded = name.normalize('NFC').toUpperCase().toLowerCase().replace(/[. ]+$/, '');
+    return USER_OWNED_SKILL_DIRS.includes(folded);
+}
+/**
+ * Name a kept user-owned skill dir that carries the capability-skill marker. The
+ * marker cannot show whose text the dir holds now, and third-party text may stay
+ * in the agent's context (#2322), so the user is asked to look. Does nothing for
+ * a dir without a marker.
+ */
+function warnMarkedUserSkillDir(skillDir) {
+    const marker = node_path_1.default.join(skillDir, CAPABILITY_SKILL_MARKER);
+    let isFile;
+    try {
+        isFile = node_fs_1.default.lstatSync(marker).isFile();
+    }
+    catch {
+        return; // no marker
+    }
+    // The content is third-party text: a link is not followed, and what is printed
+    // has no control or format characters and a bounded length.
+    let content = null;
+    try {
+        if (isFile)
+            content = capabilityLedger.readSkillFile(marker);
+    }
+    catch {
+        // Unreadable (EACCES, EPERM, EIO): this only warns, and it runs between a
+        // prune and its copy, so it must not throw. The id is printed as unknown.
+    }
+    const capId = (content ?? '').trim().replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '?').slice(0, 80);
+    console.warn(`  [gsd] Preserved ${skillDir} — it is yours, but it carries the capability-skill marker (capability: ${capId || 'unknown'}). A capability may have written its SKILL.md: check that file.`);
+}
+/**
  * Look up an installed third-party capability's already-authored SKILL.md for
  * `stem`, bound to its DECLARING capability via the registry's
  * `capabilityClusters` view (capId -> owned stems) — NEVER by scanning every
@@ -726,6 +795,11 @@ const CAPABILITY_SKILL_MARKER = '.gsd-capability-skill';
  */
 function readInstalledCapabilitySkill(stem, registry) {
     if (!isSafeCapabilitySkillStem(stem))
+        return null;
+    // The skill lands in <runtime prefix><stem>: every declared skills layout,
+    // Hermes' nested skills/gsd/ included, uses `gsd-`; a layout with no prefix
+    // would use the bare stem.
+    if (isUserOwnedSkillDir(stem) || isUserOwnedSkillDir(`gsd-${stem}`))
         return null;
     if (!registry || !registry.capabilityClusters || typeof registry.capabilityClusters !== 'object')
         return null;
@@ -900,6 +974,30 @@ function stageSkillsForRuntimeAsSkills(srcCommandsDir, resolvedProfile, converte
     registerStagedDir(stageDir);
     return stageDir;
 }
+const AGENT_INCLUDE_LINE = /^[ \t]*@\S*\/gsd-core\/(references\/[\w./-]+\.md)[ \t\r]*$/;
+// #6921: Claude Code expands `@` includes in CLAUDE.md, not in an agent body, so a
+// standalone, unfenced reference line is replaced by the referenced file's text.
+function embedAgentReferences(content, agentPath, refsBase, seen = new Set()) {
+    const lines = content.split('\n');
+    const fenced = _scanFencedBlocks(lines);
+    return lines.map((line, i) => {
+        const rel = AGENT_INCLUDE_LINE.exec(line)?.[1];
+        if (!rel || fenced.some((b) => i > b.openLineIdx && (b.closeLineIdx === -1 || i < b.closeLineIdx)))
+            return line;
+        if (seen.has(rel))
+            return `(gsd-core/${rel} is included above.)`;
+        seen.add(rel);
+        if (rel.split('/').includes('..')) {
+            throw new Error(`${agentPath}: reference path gsd-core/${rel} contains ".." — refusing to install (#6921)`);
+        }
+        const refPath = node_path_1.default.join(refsBase, rel);
+        if (!installFs().existsSync(refPath)) {
+            throw new Error(`${agentPath}: referenced file gsd-core/${rel} is missing — refusing to install (#6921)`);
+        }
+        const text = _composeWorkflow(_stripFrontmatter(installFs().readFileSync(refPath, 'utf8'), { once: true }), { sourcePath: refPath });
+        return `<!-- gsd-core/${rel} -->\n${embedAgentReferences(text, agentPath, refsBase, seen).trim()}`;
+    }).join('\n');
+}
 /**
  * Stage a converted copy of the agents directory for a given runtime.
  *
@@ -925,7 +1023,7 @@ function stageSkillsForRuntimeAsSkills(srcCommandsDir, resolvedProfile, converte
  *   5. applyAgentFrontmatterExtensions (#2875 Part 2: effort/disallowedTools,
  *      gated by hostBehaviors.agentFrontmatterExtensions — no-op for a runtime
  *      that declares nothing, e.g. every non-Claude runtime today)
- *   6. normalizeAgentBodyForRuntime (colon→hyphen refs; no-op for trivial group)
+ *   (rewriteCommandForms runs between 3 and 4)
  * When `agentCtx` is absent, only global `agent_tools` augmentation and the
  * converter run; other cross-cutting remains absent for backward compatibility.
  *
@@ -943,7 +1041,7 @@ function stageSkillsForRuntimeAsSkills(srcCommandsDir, resolvedProfile, converte
  * @param isGlobal        install scope passed through to the converter
  * @param agentCtx        optional cross-cutting context (ADR-1235 §1)
  */
-function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, converter, isGlobal = false, agentCtx, excludeSuffixes) {
+function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, converter, isGlobal = false, agentCtx, excludeSuffixes, launchersNamedLater = false) {
     if (!installFs().existsSync(srcAgentsDir))
         return srcAgentsDir;
     const stageDir = mkInstallTempDir('gsd-profile-runtime-agents-');
@@ -974,6 +1072,10 @@ function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, conve
         // Resolve cmdNames once per staging call (not per file) for performance.
         const cmdNames = agentCtx ? _readGsdCommandNames() : [];
         const agentTools = installModelOverrideResolver.readGsdEffectiveAgentTools(agentCtx?.projectDir ?? agentCtx?.targetDir ?? null);
+        // References sit at gsd-core/ beside a package's agents/, and beside the installed corpus's own.
+        const agentsParent = node_path_1.default.dirname(srcAgentsDir);
+        const packaged = node_path_1.default.join(agentsParent, 'gsd-core');
+        const refsBase = installFs().existsSync(node_path_1.default.join(packaged, 'references')) ? packaged : agentsParent;
         for (const entry of entries) {
             if (!entry.isFile())
                 continue;
@@ -995,6 +1097,10 @@ function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, conve
             // throws loudly naming the file for a malformed marker, never emitting a
             // half-composed agent.
             content = _composeWorkflow(content, { sourcePath: agentSourcePath });
+            // Before the path rewrites, so embedded text gets the same ones as the agent's own.
+            if (runtimeNamePolicyModule.hostBehaviorsFor(agentCtx?.runtime).embedsAgentReferences) {
+                content = embedAgentReferences(content, agentSourcePath, refsBase);
+            }
             const agentName = _deriveAgentName(entry.name);
             const grants = [
                 ...(agentTools?.['*'] || []),
@@ -1010,6 +1116,8 @@ function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, conve
                 content = _processAttribution(content, agentCtx.attribution);
                 // Step 3: validated canonical grants, before host conversion.
                 content = _appendAgentTools(content, grants);
+                // Command forms, before the converter so none of its own rewrites sees `/gsd:<cmd>` (#6054).
+                content = _rewriteCommandForms(content, agentCtx.runtime, cmdNames);
                 // Step 4: converter (runtime-specific frontmatter/body transform)
                 // #5715: the converter runs after the prefix pass above; shield the emitted prefix
                 // from it, except where the runtime declares no path rewrite (nothing was emitted).
@@ -1017,14 +1125,19 @@ function stageAgentsForRuntimeWithConverter(srcAgentsDir, resolvedProfile, conve
                 // Step 5: frontmatter extensions (effort/disallowedTools; no-op unless
                 // the runtime declares hostBehaviors.agentFrontmatterExtensions)
                 content = _applyAgentFrontmatterExtensions(content, { runtime: agentCtx.runtime, agentName, targetDir: agentCtx.targetDir });
-                // Step 6: normalize colon→hyphen refs (no-op for trivial group)
-                content = _normalizeAgentBodyForRuntime(content, agentCtx.runtime, cmdNames);
+                // Step 6 (#7875): after every path rule, name the launchers of this install.
+                // A kind that gets a further path rewrite after staging names them there: a path rule would
+                // match inside a launcher path whose folder is escaped.
+                if (!launchersNamedLater)
+                    content = (0, launcher_text_cjs_1.nameInstalledLaunchers)(content, agentCtx.runtime, agentCtx.pathPrefix, isGlobal);
             }
             else {
                 content = _appendAgentTools(content, grants);
                 content = converter(content, isGlobal);
             }
-            installFs().writeFileSync(node_path_1.default.join(stageDir, entry.name), content, 'utf8');
+            // #5637: embedded reference text carries typed-text heredocs, so the agent gets this install's
+            // end word too. The call changes nothing when no install armed one, or on stamped text.
+            installFs().writeFileSync(node_path_1.default.join(stageDir, entry.name), (0, args_terminator_cjs_1.stampInstalledContent)(content), 'utf8');
         }
     }
     catch (err) {
@@ -1244,12 +1357,7 @@ function agentsStagedByMarker(configDir, opts = {}) {
             return null;
         return surfaceModule.resolveSurface(configDir, fullManifest, undefined, registry, surface).agents;
     }
-    const resolved = resolveProfile({
-        modes: [marker],
-        manifest: marker === 'core' ? new Map() : fullManifest,
-        agentManifest: fullManifest,
-        registry,
-    });
+    const resolved = resolveInstallProfile({ profileName: marker, manifest: fullManifest, registry });
     return resolved.skills === '*' ? null : resolved.agents;
 }
 // ---------------------------------------------------------------------------
@@ -1329,12 +1437,14 @@ module.exports = {
     PROFILE_RANK,
     loadSkillsManifest,
     resolveProfile,
+    resolveInstallProfile,
     resolveEffectiveProfile,
     agentsStagedByMarker,
     mostRestrictiveProfile,
     stageSkillsForProfile,
     stageAgentsForProfile,
     stageAgentsForRuntimeWithConverter,
+    embedAgentReferences, // #6921: scripts/publish-plugin-ref.cjs uses it too
     stageSkillsForRuntimeAsSkills,
     stageCommandsForRuntimeFlat,
     STAGED_DIRS,
@@ -1351,6 +1461,9 @@ module.exports = {
     readInstalledCapabilitySkill,
     capabilityClusterStems,
     CAPABILITY_SKILL_MARKER,
+    USER_OWNED_SKILL_DIRS,
+    isUserOwnedSkillDir,
+    warnMarkedUserSkillDir,
     // Back-compat / deprecated
     MINIMAL_SKILL_ALLOWLIST,
     isMinimalMode,

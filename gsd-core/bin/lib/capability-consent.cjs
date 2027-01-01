@@ -42,6 +42,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const node_os_1 = __importDefault(require("node:os"));
 const node_crypto_1 = __importDefault(require("node:crypto"));
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -537,6 +538,8 @@ function isValidConsentRecord(rec) {
     // non-string is a corrupt record — reject rather than silently comparing against a non-host.
     if (r['reviewerHost'] !== undefined && typeof r['reviewerHost'] !== 'string')
         return false;
+    if (r['source'] !== undefined && typeof r['source'] !== 'string')
+        return false;
     return true;
 }
 /**
@@ -693,7 +696,7 @@ function renameBackoff() {
 function writeConsentStore(gsdHome, store) {
     const filePath = consentStorePath(gsdHome);
     const dir = node_path_1.default.dirname(filePath);
-    node_fs_1.default.mkdirSync(dir, { recursive: true });
+    (0, shell_command_projection_cjs_1.platformEnsureDir)(dir);
     const onDisk = {
         version: CONSENT_SCHEMA_VERSION,
         records: {},
@@ -783,7 +786,7 @@ function writeConsentStore(gsdHome, store) {
  * written. (The OLD code returned a null handle and proceeded unlocked — that is the bug.)
  */
 function recordProjectConsent(args) {
-    const { gsdHome, projectRoot, id, integrity, disclosureSignature, contentHash, reviewerHost } = args;
+    const { gsdHome, projectRoot, id, integrity, disclosureSignature, contentHash, reviewerHost, source } = args;
     if (isUnsafeCapabilityId(id)) {
         throw new Error(`Invalid capability id "${String(id)}": must match /^[a-z][a-z0-9-]*$/ (kebab-case, lowercase). ` +
             `Unsafe or non-kebab ids are rejected to keep the consent store prototype-pollution-safe.`);
@@ -795,7 +798,7 @@ function recordProjectConsent(args) {
     const realRoot = realpathProject(projectRoot);
     const lockDir = node_path_1.default.dirname(consentStorePath(gsdHome));
     try {
-        node_fs_1.default.mkdirSync(lockDir, { recursive: true });
+        (0, shell_command_projection_cjs_1.platformEnsureDir)(lockDir);
     }
     catch { /* best-effort — write also mkdirs */ }
     // #1459 finding 3: never proceed UNLOCKED. A null handle (live holder / contention budget exhausted)
@@ -826,6 +829,7 @@ function recordProjectConsent(args) {
             // Written only when the capability actually declares an egress destination, so a spawn lane
             // or a non-lane capability keeps a byte-identical record shape.
             ...(typeof reviewerHost === 'string' && reviewerHost ? { reviewerHost } : {}),
+            ...(typeof source === 'string' && source ? { source } : {}),
         };
         writeConsentStore(gsdHome, store);
     }
@@ -849,7 +853,7 @@ function revokeProjectConsent(args) {
     const realRoot = realpathProject(projectRoot);
     const lockDir = node_path_1.default.dirname(consentStorePath(gsdHome));
     try {
-        node_fs_1.default.mkdirSync(lockDir, { recursive: true });
+        (0, shell_command_projection_cjs_1.platformEnsureDir)(lockDir);
     }
     catch { /* best-effort — write also mkdirs */ }
     // #1459 finding 3: never proceed UNLOCKED — a null handle throws rather than deleting unlocked.
@@ -903,6 +907,16 @@ function readConsentedReviewerHost(args) {
     }
 }
 /**
+ * The source that the record of exactly this bundle names, or `undefined`: no record, a record of
+ * another bundle, or a record without a source. Non-throwing, as `readConsentedReviewerHost`.
+ */
+function readConsentedSource(args) {
+    const { gsdHome, projectRoot, id, contentHash } = args;
+    if (!hasProjectConsent({ gsdHome, projectRoot, id, contentHash }))
+        return undefined;
+    return readConsentStore(gsdHome).records[consentKey(realpathProject(projectRoot), id)]?.source;
+}
+/**
  * #1459 finding 2 (round 6): TEST-ONLY — override the cumulative bundle entry-count cap and return a
  * restore() that resets it to the production default. Lets a test prove the streaming walk fails closed
  * at the bound without planting 100k real files. Never called by production code.
@@ -917,6 +931,7 @@ module.exports = {
     bundleContentHash,
     readConsentStore,
     readConsentedReviewerHost,
+    readConsentedSource,
     hasProjectConsent,
     recordProjectConsent,
     revokeProjectConsent,

@@ -7,14 +7,18 @@ either check inline.
 
 ## The check
 
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
+
 ```bash
-COMPACT_CONTENT=$(gsd_run query config-get workflow.compact_content --raw 2>/dev/null || echo "false")
+: "${GSD_WS?}"
+COMPACT_CONTENT=$(gsd_run query config-get workflow.compact_content --default false --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
 ```
 
 ## Stream 1 — spine + detail (top-level, eagerly `@`-included workflows)
 
 - **`COMPACT_CONTENT` is `"false"` (default):** Read every part under this workflow's own `detail/` directory (a sibling of this spine, e.g. `gsd-core/workflows/<name>/detail/*.md`) now, in full, before continuing past this point. Their content elaborates on the spine you are reading — treat everything they say as part of this document from here on.
 - **`COMPACT_CONTENT` is `"true"`:** Do not read the detail file. Continue directly with the spine's own content — per ADR-4139 Decision 3, it is complete enough to run this workflow correctly on its own.
+- **Exception:** a spine can name a Read that is necessary in each mode. The detail file then holds a block that the step must run. Do that Read also when `COMPACT_CONTENT` is `"true"`. `complete-milestone.md` names two: § 1 before the `[A]` answer and § 2 before a merge or delete answer.
 
 **The fail-safe this holds (ADR-4139 Decision 4):** A `Read` that does not fire for any reason (tool error, a skipped step, a misread condition) leaves you running on the spine alone. That is the same, correct, terser state an opted-in project runs in on purpose — never a state with no instructions. The spine's own completeness is what makes this safe; this gate is only ever additive.
 

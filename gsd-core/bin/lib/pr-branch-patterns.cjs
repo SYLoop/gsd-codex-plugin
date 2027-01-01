@@ -27,7 +27,7 @@ exports.MILESTONE_PHASES_RE_SRC = exports.STRUCTURAL_RE_SRC = exports.TRANSIENT_
  * Mirrored verbatim into `gsd-core/workflows/pr-branch.md`'s
  * `TRANSIENT_DIRS="..."` assignment.
  */
-exports.TRANSIENT_DIRS_SRC = 'phases quick research threads todos debug seeds codebase ui-reviews';
+exports.TRANSIENT_DIRS_SRC = 'phases quick research threads todos debug seeds codebase ui-reviews tmp';
 /**
  * Structural planning files — repository planning state, preserved in
  * default mode and filtered out in strict mode. Anchored on both

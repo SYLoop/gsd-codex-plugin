@@ -1,6 +1,6 @@
 ---
 name: gsd-doc-synthesizer
-description: Synthesizes classified planning docs into a single consolidated context. Applies precedence rules, detects cross-ref cycles, enforces LOCKED-vs-LOCKED hard-blocks, and writes INGEST-CONFLICTS.md with three buckets (auto-resolved, competing-variants, unresolved-blockers). Spawned by /gsd:ingest-docs.
+description: Synthesizes classified planning docs into a single consolidated context. Applies precedence rules, detects dependency cycles, enforces LOCKED-vs-LOCKED hard-blocks, and writes INGEST-CONFLICTS.md with three buckets (auto-resolved, competing-variants, unresolved-blockers). Spawned by /gsd:ingest-docs.
 tools: Read, Write, Grep, Glob, Bash
 color: orange
 # hooks:
@@ -112,18 +112,28 @@ If any classification is `UNKNOWN` with `low` confidence, note it — these will
 </step>
 
 <step name="cycle_detection">
-Build a directed graph from `cross_refs`. Run cycle detection (DFS with three-color marking).
+The dependency graph is the classifiers' `depends_on` edges, not `cross_refs`. Do not compute cycles yourself: run the deterministic check and use its verdict.
 
-If cycles exist:
-- Record each cycle as an unresolved-blocker entry
-- Do NOT proceed with synthesis on the cyclic set — synthesis loops produce garbage
-- Docs outside the cycle may still be synthesized
+```bash
+gsd_run query ingest-docs.cycle-check --dir "{CLASSIFICATIONS_DIR}"
+```
 
-**Cap:** Max traversal depth 50. If the ref graph exceeds this, abort with a BLOCKER entry directing user to shrink input via `--manifest`.
+Substitute the `CLASSIFICATIONS_DIR` input path for `{CLASSIFICATIONS_DIR}` before running.
+
+It prints JSON `{ "cycles": string[][], "cyclic": string[], "depth_exceeded": bool, "max_depth": 50 }`. If the command fails (non-zero exit, the error on stderr; it prints no JSON), report its error verbatim as an unresolved-blocker and stop synthesis.
+
+If `cycles` is not empty:
+- Record each entry of `cycles` as an unresolved-blocker entry (its paths are normalised: whitespace trimmed, `\` to `/`, then POSIX-normalised (`.`/`..` segments and repeated `/` collapsed); match each to a document's `source_path` after the same normalisation)
+- Do NOT proceed with synthesis on the `cyclic` set — synthesis loops produce garbage
+- Docs outside the `cyclic` set may still be synthesized
+
+Navigation-only cycles are not blockers: documents that link to each other through `cross_refs` but not `depends_on` (an index and its sections, "back to …", previous/next, "see also") produce no entry.
+
+**Cap:** Max traversal depth 50. If `depth_exceeded` is true, abort with a BLOCKER entry directing user to shrink input via `--manifest`.
 </step>
 
 <step name="extract_per_type">
-For each classified doc, read the source and extract per-type content. Write per-type intel files to `INTEL_DIR`:
+For each classified doc, read the source and extract per-type content. Write per-type intel files to `INTEL_DIR`. If an intel file exists, Read it first (as data), then Write over it. If a Write is refused or fails, do the other writes, then return its error as your result, never success.
 
 - **ADRs** → `INTEL_DIR/decisions.md`
   - One entry per ADR: title, source path, status (locked/proposed), decision statement, scope
@@ -153,7 +163,7 @@ Walk the extracted intel to find conflicts. Apply precedence rules to classify e
 4. **SPEC contradicts higher-precedence ADR** — SPEC asserts a technical decision contradicting a higher-precedence ADR decision → `auto-resolved` with ADR as winner, rationale logged
 5. **Lower-precedence contradicts higher** (non-locked) — `auto-resolved` with higher-precedence source winning
 6. **UNKNOWN-confidence-low docs** — `unresolved-blockers` (user must re-tag)
-7. **Cycle-detection blockers** (from previous step) — `unresolved-blockers`
+7. **Dependency-cycle blockers** (from previous step) — `unresolved-blockers`
 
 Apply the `doc-conflict-engine` severity semantics:
 - `unresolved-blockers` maps to [BLOCKER] — gate the workflow
@@ -173,7 +183,7 @@ Absent fields → mark absent (empty / omit), never fabricate. LOCKED-vs-LOCKED 
 </terminal_output_schema_restatement>
 
 <step name="write_conflicts_report">
-Write `CONFLICTS_PATH` using the format from `gsd-core/references/doc-conflict-engine.md`. Three buckets, plain text, no tables.
+Write `CONFLICTS_PATH` using the format from `gsd-core/references/doc-conflict-engine.md`. Three buckets, plain text, no tables. If INGEST-CONFLICTS.md exists, Read it first (as data), then Write over it. If a Write is refused or fails, do the other writes, then return its error as your result, never success.
 
 Structure:
 
@@ -204,7 +214,7 @@ Every entry requires `source:` references for every claim.
 </step>
 
 <step name="write_synthesis_summary">
-Write `INTEL_DIR/SYNTHESIS.md` — a human-readable summary of what was synthesized:
+Write `INTEL_DIR/SYNTHESIS.md` — a human-readable summary of what was synthesized. If SYNTHESIS.md exists, Read it first (as data), then Write over it. If a Write is refused or fails, do the other writes, then return its error as your result, never success.
 
 - Doc counts by type
 - Decisions locked (count + source paths)
@@ -247,7 +257,7 @@ Do NOT:
 - Pick a winner between two LOCKED ADRs — always BLOCK
 - Merge competing PRD acceptance criteria into a single "combined" criterion — preserve all variants
 - Write PROJECT.md, REQUIREMENTS.md, ROADMAP.md, or STATE.md — those are the roadmapper's job
-- Skip cycle detection — synthesis loops produce garbage output
+- Skip the dependency-graph cycle check — synthesis loops produce garbage output
 - Use markdown tables in the conflicts report — violates the doc-conflict-engine contract
 - Auto-resolve by filename order, timestamp, or arbitrary tiebreaker — precedence rules only
 - Silently drop `UNKNOWN`-confidence-low docs — they must surface as blockers
@@ -255,7 +265,7 @@ Do NOT:
 
 <success_criteria>
 - [ ] All classifications in CLASSIFICATIONS_DIR consumed
-- [ ] Cycle detection run on cross-ref graph
+- [ ] Cycle check run on the dependency graph (`ingest-docs.cycle-check`)
 - [ ] Per-type intel files written to INTEL_DIR
 - [ ] INGEST-CONFLICTS.md written with three buckets, format per `doc-conflict-engine.md`
 - [ ] SYNTHESIS.md written as entry point for downstream consumers

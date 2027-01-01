@@ -38,6 +38,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const node_os_1 = __importDefault(require("node:os"));
 const node_crypto_1 = __importDefault(require("node:crypto"));
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -389,7 +390,7 @@ function acquireLock(lockPath, opts) {
     // legitimately holding the lock (#3987). `mkdirSync(recursive:true)` does not throw when the
     // directory already exists, so the normal path (dir already present) is unaffected; only real
     // creation failures propagate.
-    node_fs_1.default.mkdirSync(node_path_1.default.dirname(lockPath), { recursive: true });
+    (0, shell_command_projection_cjs_1.platformEnsureDir)(node_path_1.default.dirname(lockPath));
     const maxAttempts = (opts && Number.isInteger(opts.maxAttempts) && opts.maxAttempts > 0)
         ? opts.maxAttempts
         : LOCK_MAX_ATTEMPTS;

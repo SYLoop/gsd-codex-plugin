@@ -10,11 +10,14 @@
  * from the prior hand-written .cjs; only types are added.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DYNAMIC_KEY_PATTERNS = exports.RUNTIME_STATE_KEYS = exports.VALID_CONFIG_KEYS = exports.CONFIG_DEFAULTS = void 0;
+exports.NON_COMMAND_CONFIG_KEYS = exports.COMMAND_CONFIG_KEYS = exports.DYNAMIC_KEY_PATTERNS = exports.RUNTIME_STATE_KEYS = exports.VALID_CONFIG_KEYS = exports.CONFIG_DEFAULTS = void 0;
 exports.normalizeLegacyKeys = normalizeLegacyKeys;
+exports.granularityForDepth = granularityForDepth;
 exports.mergeDefaults = mergeDefaults;
 exports.migrateOnDisk = migrateOnDisk;
 exports.isConfigSection = isConfigSection;
+exports.isCommandConfigKey = isCommandConfigKey;
+exports.commandSettingsIn = commandSettingsIn;
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 // ⚠️ DO NOT add a sibling `.cjs` import to this module. `configuration.cjs` must load
@@ -56,6 +59,63 @@ const VALID_CONFIG_KEYS = new Set(SCHEMA_MANIFEST.validKeys);
 exports.VALID_CONFIG_KEYS = VALID_CONFIG_KEYS;
 const RUNTIME_STATE_KEYS = new Set(SCHEMA_MANIFEST.runtimeStateKeys);
 exports.RUNTIME_STATE_KEYS = RUNTIME_STATE_KEYS;
+/**
+ * #7948: the settings whose value GSD or a workflow runs as a command or a program. MCP does not change them.
+ * The `autopause.*` keys are declared by their capability; the others are central keys.
+ */
+const COMMAND_CONFIG_KEYS = Object.freeze([
+    'workflow.test_command',
+    'workflow.build_command',
+    'workflow.cross_ai_command',
+    'workflow.code_review_command',
+    'workflow.plan_bounce_script',
+    'autopause.guard_command',
+    'autopause.clear_command',
+    'autopause.claim_command',
+    'autopause.context_command',
+]);
+exports.COMMAND_CONFIG_KEYS = COMMAND_CONFIG_KEYS;
+/** Keys with a command-like name whose value is not run: `show_last_command` is an on/off display option. */
+const NON_COMMAND_CONFIG_KEYS = Object.freeze(['statusline.show_last_command']);
+exports.NON_COMMAND_CONFIG_KEYS = NON_COMMAND_CONFIG_KEYS;
+/**
+ * A listed key, or a command-like name: a capability of a project can declare one that is not listed. In a family of
+ * the schema (`agent_skills.<name>` and the like) the user chooses the name, and GSD does not run the value.
+ */
+function isCommandConfigKey(key) {
+    if (NON_COMMAND_CONFIG_KEYS.includes(key))
+        return false;
+    if (COMMAND_CONFIG_KEYS.includes(key))
+        return true;
+    return /_(command|script|cmd)$/.test(key) && !DYNAMIC_KEY_PATTERNS.some((family) => family.test(key));
+}
+/** The sections that hold a listed command setting. */
+const COMMAND_SECTIONS = new Set(COMMAND_CONFIG_KEYS.map((key) => key.slice(0, key.lastIndexOf('.'))));
+/**
+ * The command settings that a parsed config holds, and each value that is not an object at a section of a listed one,
+ * by name (#7948). The one search of a config for command settings.
+ */
+function commandSettingsIn(config, search, at = '', depth = 1) {
+    if (!isConfigSection(config))
+        return [];
+    if (depth > search.maxDepth)
+        return null;
+    const found = [];
+    for (const [key, value] of Object.entries(config)) {
+        if (!search.dottedKeys && key.includes('.'))
+            continue;
+        const name = at === '' ? key : `${at}.${key}`;
+        if (isCommandConfigKey(name) || (COMMAND_SECTIONS.has(name) && !isConfigSection(value))) {
+            found.push([name, value]);
+            continue;
+        }
+        const below = commandSettingsIn(value, search, name, depth + 1);
+        if (below === null)
+            return null;
+        found.push(...below);
+    }
+    return found;
+}
 const DYNAMIC_KEY_PATTERNS = SCHEMA_MANIFEST.dynamicKeyPatterns.map((p) => {
     const pattern = new RegExp(p.source);
     return {
@@ -73,7 +133,42 @@ const DEPTH_TO_GRANULARITY = {
     standard: 'standard',
     comprehensive: 'fine',
 };
+/**
+ * The `granularity` a legacy `depth` became. An unknown depth, one named like an
+ * Object.prototype member included, is kept as given.
+ */
+function granularityForDepth(depth) {
+    return typeof depth === 'string' && Object.prototype.hasOwnProperty.call(DEPTH_TO_GRANULARITY, depth)
+        ? DEPTH_TO_GRANULARITY[depth]
+        : depth;
+}
 // ─── Internal helpers ─────────────────────────────────────────────────────────
+/**
+ * Whether a `.git` entry is there: a file, a folder that holds HEAD, or one that cannot be read.
+ * A folder that cannot be entered shows none. The owner of this rule is `hasGitEntry`
+ * (project-context.cts). This is a copy because this module may not require a sibling (#3571, see
+ * above). A test in tests/core-utils.test.cjs compares the two.
+ */
+function hasOwnGitEntry(dir) {
+    const dotGit = (0, node_path_1.join)(dir, '.git');
+    try {
+        if (!(0, node_fs_1.statSync)(dotGit).isFile())
+            (0, node_fs_1.lstatSync)((0, node_path_1.join)(dotGit, 'HEAD'));
+        return true;
+    }
+    catch (error) {
+        const { code } = error;
+        if (code === 'ENOENT' || code === 'ENOTDIR')
+            return false;
+    }
+    try {
+        (0, node_fs_1.lstatSync)(dotGit);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
 function detectSubRepos(ctx) {
     const cwd = ctx.projectRoot;
     const results = [];
@@ -84,13 +179,8 @@ function detectSubRepos(ctx) {
                 continue;
             if (entry.name.startsWith('.') || entry.name === 'node_modules')
                 continue;
-            const gitPath = (0, node_path_1.join)(cwd, entry.name, '.git');
-            try {
-                if ((0, node_fs_1.existsSync)(gitPath)) {
-                    results.push(entry.name);
-                }
-            }
-            catch { /* ignore */ }
+            if (hasOwnGitEntry((0, node_path_1.join)(cwd, entry.name)))
+                results.push(entry.name);
         }
     }
     catch { /* ignore */ }
@@ -219,8 +309,7 @@ function normalizeLegacyKeys(parsed) {
     }
     // 4. top-level depth → granularity
     if (Object.prototype.hasOwnProperty.call(result, 'depth') && !Object.prototype.hasOwnProperty.call(result, 'granularity')) {
-        const rawDepth = result['depth'];
-        const mapped = DEPTH_TO_GRANULARITY[rawDepth] ?? rawDepth;
+        const mapped = granularityForDepth(result['depth']);
         result['granularity'] = mapped;
         delete result['depth'];
         normalizations.push({ from: 'depth', to: 'granularity', value: mapped });
@@ -333,8 +422,15 @@ function migrateOnDisk(ctx, configPath) {
         // reaching writeFileSync at all.
         return { migrated: false, normalizations: [], wrote: null, skipped };
     }
+    // Loaded here and not at the top: see the sibling-import note above. Only a full install migrates.
+    const reader = _require('./config-file-read.cjs');
+    // This write is in place and adds no line break.
+    const { text, refusal } = reader.configJsonText(result, '');
+    if (refusal !== null)
+        throw new Error(refusal);
     try {
-        (0, node_fs_1.writeFileSync)(configPath, JSON.stringify(result, null, 2));
+        const seam = _require('./shell-command-projection.cjs');
+        seam.platformWriteInPlaceSync(configPath, text);
     }
     catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

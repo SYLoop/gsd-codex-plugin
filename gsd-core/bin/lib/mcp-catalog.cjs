@@ -103,6 +103,7 @@ exports.getPrompt = getPrompt;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const security_cjs_1 = require("./security.cjs");
+const launcher_text_cjs_1 = require("./launcher-text.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- workflow-fragments.cjs is a CommonJS module compiled from a sibling .cts source; `import x = require()` reads its module.exports namespace directly.
 const workflowFragments = require("./workflow-fragments.cjs");
 const { composeWorkflow } = workflowFragments;
@@ -289,16 +290,16 @@ function indexResourceSegments(root, readDir, out) {
     }
 }
 function indexPromptSegment(root, readDir, out, resourcesOut) {
-    const commandsAbs = node_path_1.default.join(root, 'commands');
-    const commandsEntries = tryReadDir(readDir, commandsAbs);
-    if (commandsEntries === null)
-        return;
-    for (const entry of commandsEntries) {
-        if (!entry.isDirectory() || entry.name !== 'gsd')
+    // The package has its commands in `commands/gsd`. An install has its copies in
+    // `gsd-core/commands/gsd`, and they are read only when the first folder is absent (#7875).
+    for (const commandsDir of ['commands', 'gsd-core/commands']) {
+        const commandsAbs = node_path_1.default.join(root, ...commandsDir.split('/'));
+        const found = tryReadDir(readDir, commandsAbs)?.some((entry) => entry.isDirectory() && entry.name === 'gsd');
+        if (!found)
             continue;
         const gsdAbs = node_path_1.default.join(commandsAbs, 'gsd');
         walkMarkdownFilesFatal(gsdAbs, readDir, (withinRelPath, absPath) => {
-            const relPath = `commands/gsd/${withinRelPath}`;
+            const relPath = `${commandsDir}/gsd/${withinRelPath}`;
             // Bare command name — never a path (design row 8 / test-matrix row 31).
             const name = posixBaseName(withinRelPath).replace(/\.md$/, '');
             out.set(name, {
@@ -323,6 +324,7 @@ function indexPromptSegment(root, readDir, out, resourcesOut) {
                 absPath,
             });
         });
+        return;
     }
 }
 /**
@@ -422,7 +424,14 @@ function readIndexedResource(catalog, entry) {
             fail(exports.REASON.READ_FAILED, `failed to compose resource: ${entry.relPath}`, err);
         }
     }
-    return { uri: entry.uri, mimeType: entry.mimeType, text };
+    return { uri: entry.uri, mimeType: entry.mimeType, text: namePackageLaunchers(text, catalog.root) };
+}
+/**
+ * #7875: a client of this server has no launcher on its PATH, so served text names each launcher by
+ * its absolute path in the package that holds the text.
+ */
+function namePackageLaunchers(text, root) {
+    return (0, launcher_text_cjs_1.nameLaunchers)(text, (0, launcher_text_cjs_1.launcherReference)({ runtime: 'mcp', pathPrefix: node_path_1.default.resolve(root).replace(/\\/g, '/') }));
 }
 /**
  * Read one resource by uri. Index-membership-then-validate (design "Hostile
@@ -513,6 +522,6 @@ function getPrompt(catalog, name, args) {
     }
     return {
         description: entry.description,
-        messages: [{ role: 'user', content: { type: 'text', text: raw } }],
+        messages: [{ role: 'user', content: { type: 'text', text: namePackageLaunchers(raw, catalog.root) } }],
     };
 }

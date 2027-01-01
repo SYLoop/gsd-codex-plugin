@@ -6,7 +6,8 @@
 // context limits (the statusline only shows the user).
 //
 // How it works:
-// 1. The statusline hook writes metrics to /tmp/claude-ctx-{session_id}.json
+// 1. The statusline hook writes metrics to claude-ctx-{session_id}.json in the
+//    context folder (lib/private-temp.js)
 // 2. This hook reads those metrics after each tool use
 // 3. When remaining context drops below thresholds, it injects a warning
 //    as additionalContext, which the agent sees in its conversation
@@ -29,6 +30,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { HOOK_ON_CRASH, allow, crash } = require('./lib/hook-exit.js');
 const { readConfigFileBounded, projectConfigPath } = require('./lib/config-read.js');
+const { contextFileName, contextTempDir, findContextFile, ownFileState } = require('./lib/private-temp.js');
 
 // This hook only injects an advisory context-usage warning; it never blocks
 // the tool call it rides in on. A crash here (e.g. a malformed bridge file)
@@ -126,10 +128,9 @@ function readEventName(data) {
   return (name === undefined || name === null) ? '' : null;
 }
 
-// SENTINEL WRITE HARDENING (review of #3808, round 7). `warnPath` lives in
-// os.tmpdir(), which may resolve to a shared sticky directory — not guaranteed
-// per-user, and the file persists across invocations — so an object already
-// sitting there may be a planted symlink. The three routine debounce-accounting writes were bare
+// SENTINEL WRITE HARDENING (review of #3808, round 7). `warnPath` lives in the
+// context folder, a temporary folder whose files persist across invocations —
+// so an object already sitting there may be a symlink. The three routine debounce-accounting writes were bare
 // writeFileSync, which follows one and writes through to its target, while the
 // PreCompact clear and the compaction watermark in this same file already
 // refuse to. Unlink-then-O_EXCL is the watermark's own shape (the watermark
@@ -227,6 +228,76 @@ function criticalStoppedAt(usedPct) {
   return `context exhaustion at ${Number(usedPct) || 0}% (${localDayStamp()})`;
 }
 
+/**
+ * Whether `state record-session` would end on a refused session pointer (#7975). Nobody reads the output of that
+ * detached command, so the same read runs here first. A refusal writes its error to stderr and throws ExitError.
+ * Any other failure refuses nothing. The check builds no runtime: with no library, the detached command builds it.
+ */
+function sessionPointerRefused(cwd) {
+  if ((process.env.GSD_WORKSTREAM || '').trim()) return false;
+  let ExitError;
+  try {
+    ({ ExitError } = require('../gsd-core/bin/lib/cli-exit.cjs'));
+    const { peekActiveWorkstream } = require('../gsd-core/bin/lib/active-workstream-store.cjs');
+    const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
+    peekActiveWorkstream(resolveProjectContext(cwd));
+    return false;
+  } catch (err) {
+    return ExitError !== undefined && err instanceof ExitError;
+  }
+}
+
+/**
+ * The autopause view the message needs, `{ enabled, threshold_used_pct }`, or null when autopause is off, unreadable or
+ * unavailable (#4846 Phase 4). Read only when a message is about to be emitted, and never allowed to break the hook.
+ */
+function autopauseView(cwd) {
+  try {
+    // The session's project, which is not `cwd` once the session has left it (#7314): the same answer the hooks use.
+    const { config } = require('./lib/autopause-shared.js').sessionProject({ cwd });
+    return config.enabled === true ? { enabled: true, threshold_used_pct: config.threshold_used_pct } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The advisory text for one level. With autopause on the session gets one signal rather than a prompt to tell the user
+ * (the Stop hook asks for the pause itself, so the session neither writes a handoff nor waits for a human); with it off
+ * the messages are the ones the monitor has always sent. Never imperative beyond what #884 allows.
+ */
+function buildMessage({ level, isGsdActive, usage, autopause }) {
+  const label = level === 'critical' ? 'CRITICAL' : 'WARNING';
+  if (autopause && autopause.enabled === true) {
+    const pct = autopause.threshold_used_pct;
+    return level === 'critical'
+      ? `CONTEXT ${label}: ${usage}` +
+        `Autopause is on (the pause is requested at ${pct}% used) and context is nearly exhausted. Do not start new ` +
+        'complex work and do not write the handoff yourself: the pause is requested at the next stop at or past that ' +
+        'threshold, and this session is then cleared and resumed from its own handoff.'
+      : `CONTEXT ${label}: ${usage}` +
+        `Autopause is on: the pause runs at ${pct}% used. Wrap up the current task and avoid starting new complex ` +
+        'work; the handoff is written when the pause is requested.';
+  }
+  if (level === 'critical') {
+    return isGsdActive
+      ? `CONTEXT CRITICAL: ${usage}` +
+        'Context is nearly exhausted. Do NOT start new complex work or write handoff files — ' +
+        'GSD state is already tracked in STATE.md. Inform the user so they can run ' +
+        '/gsd:pause-work at the next natural stopping point.'
+      : `CONTEXT CRITICAL: ${usage}` +
+        'Context is nearly exhausted. Inform the user that context is low and ask how they ' +
+        'want to proceed. Do NOT autonomously save state or write handoff files unless the user asks.';
+  }
+  return isGsdActive
+    ? `CONTEXT WARNING: ${usage}` +
+      'Context is getting limited. Avoid starting new complex work. If not between ' +
+      'defined plan steps, inform the user so they can prepare to pause.'
+    : `CONTEXT WARNING: ${usage}` +
+      'Be aware that context is getting limited. Avoid unnecessary exploration or ' +
+      'starting new complex work.';
+}
+
 let input = '';
 // Assigned by main(); the handler below clears it. Declared out here rather
 // than inside main() because the handler closes over it.
@@ -243,7 +314,7 @@ const handleStdinEnd = () => {
     }
 
     // Reject session IDs that contain path traversal sequences or path separators.
-    // session_id is used to construct file paths in /tmp — an unsanitized value
+    // session_id is used to construct temporary file paths — an unsanitized value
     // could escape the temp directory and read or write arbitrary files.
     if (/[/\\]|\.\./.test(sessionId)) {
       allow(undefined);
@@ -257,10 +328,31 @@ const handleStdinEnd = () => {
       allow(undefined);
     }
 
-    const tmpDir = os.tmpdir();
-    const warnPath = path.join(tmpDir, `claude-ctx-${sessionId}-warned.json`);
-    const metricsPath = path.join(tmpDir, `claude-ctx-${sessionId}.json`);
-    const watermarkPath = path.join(tmpDir, `claude-ctx-${sessionId}-compacted.json`);
+    // #7975: the three files of a session live in the context folder
+    // (lib/private-temp.js): the temporary directory itself when only this user
+    // has access to it, else its private `gsd` folder. A statusline of an
+    // earlier version still writes into the temporary directory. With no folder
+    // to use, the debounce state has no place, so the monitor gives no warning
+    // and starts nothing; PreCompact still removes the earlier file.
+    const metricsName = contextFileName(sessionId);
+    const earlierMetricsPath = path.join(os.tmpdir(), metricsName);
+    const foundMetricsPath = findContextFile(sessionId);
+    const contextDir = () => {
+      try {
+        return contextTempDir();
+      } catch {
+        return null;
+      }
+    };
+    let warnPath = null;
+    let watermarkPath = null;
+    const useContextDir = () => {
+      const dir = contextDir();
+      if (dir === null) return null;
+      warnPath = path.join(dir, `claude-ctx-${sessionId}-warned.json`);
+      watermarkPath = path.join(dir, `claude-ctx-${sessionId}-compacted.json`);
+      return dir;
+    };
 
     // #3709: a compaction RESTARTS the context lifecycle, so neither the warn
     // sentinel nor the pre-compaction statusline reading may survive it. Full
@@ -284,7 +376,10 @@ const handleStdinEnd = () => {
       // pre-compaction reading (fresh for STALE_SECONDS), the next PostToolUse
       // would fire a spurious CRITICAL off a context the compaction just freed
       // (review of #3709).
-      for (const stale of [warnPath, metricsPath]) {
+      const dir = useContextDir();
+      const staleFiles = new Set(dir === null ? [] : [warnPath, path.join(dir, metricsName)]);
+      if (ownFileState(earlierMetricsPath) === 'own') staleFiles.add(earlierMetricsPath);
+      for (const stale of staleFiles) {
         try {
           fs.unlinkSync(stale);
         } catch (e) {
@@ -362,17 +457,18 @@ const handleStdinEnd = () => {
     // other errors rethrow to the outer catch (swallowed → exit 0, as before).
     //
     // Through readSentinel, like the other two (review of #3808, round 11). This read was the
-    // asymmetry left in this file: `metricsPath` is built one line away from `warnPath` and
-    // `watermarkPath` (same tmpdir, same predictable `claude-ctx-{sessionId}` shape), it is the
+    // asymmetry left in this file: the metrics path sits beside `warnPath` and
+    // `watermarkPath` (same folder, same predictable `claude-ctx-{sessionId}` shape), it is the
     // only one of the three read on EVERY invocation, and it was the only one still reached by a
     // bare readFileSync — so the symlink-to-FIFO stall the other two are hardened against was
     // still reachable here, on the highest-traffic path in the file. The 4096-byte bound is
     // ample: the statusline writes four fixed fields (`gsd-statusline.js`, ~140 bytes with a
     // UUID session id), so no legitimate bridge approaches it. A refusal throws and lands in the
     // rethrow below exactly as an unreadable or malformed bridge already did.
+    if (foundMetricsPath === null || useContextDir() === null) allow(undefined);
     let metricsRaw;
     try {
-      metricsRaw = readSentinel(metricsPath);
+      metricsRaw = readSentinel(foundMetricsPath);
     } catch (e) {
       if (e && e.code === 'ENOENT') allow(undefined);
       throw e;
@@ -401,7 +497,7 @@ const handleStdinEnd = () => {
     // refuses to follow or overwrite a planted object (unlink-then-O_EXCL
     // above), but this read was a bare readFileSync — so on any write-side
     // give-up the planted object survived and every later invocation followed
-    // it. In a shared sticky os.tmpdir() that is a mute primitive (a planted
+    // it. In a folder that another account can write, that is a mute primitive (a planted
     // recent watermark suppresses monitoring) and a stall primitive (a symlink
     // to a FIFO blocks this synchronous read indefinitely; measured: such a
     // read is still running after 300ms). The same lstat + O_NOFOLLOW pair the
@@ -434,7 +530,7 @@ const handleStdinEnd = () => {
     }
 
     // Debounce: check if we warned recently. `warnPath` is resolved above, next to
-    // metricsPath, because the PreCompact reset needs it before this point.
+    // the metrics path, because the PreCompact reset needs it before this point.
     let warnData = { callsSinceWarn: 0, lastLevel: null };
     let firstWarn = true;
 
@@ -491,7 +587,7 @@ const handleStdinEnd = () => {
     // doesn't block the hook or the agent. Fires ONCE per CRITICAL session,
     // guarded by warnData.criticalRecorded to prevent repeated overwrites
     // of the "crash moment" record on every debounce cycle.
-    if (isCritical && isGsdActive && !warnData.criticalRecorded) {
+    if (isCritical && isGsdActive && !warnData.criticalRecorded && !sessionPointerRefused(cwd)) {
       try {
         // Runtime-agnostic path: this hook lives at <runtime-config>/hooks/
         // and gsd-tools.cjs lives at <runtime-config>/gsd-core/bin/.
@@ -523,25 +619,7 @@ const handleStdinEnd = () => {
       ? ` (${kTokens(metrics.used_tokens)} of ${kTokens(metrics.threshold_tokens)} usable tokens)`
       : '';
     const usage = `Usage at ${usedPct}%${tokenDetail}. Remaining: ${remaining}%. `;
-    let message;
-    if (isCritical) {
-      message = isGsdActive
-        ? `CONTEXT CRITICAL: ${usage}` +
-          'Context is nearly exhausted. Do NOT start new complex work or write handoff files — ' +
-          'GSD state is already tracked in STATE.md. Inform the user so they can run ' +
-          '/gsd:pause-work at the next natural stopping point.'
-        : `CONTEXT CRITICAL: ${usage}` +
-          'Context is nearly exhausted. Inform the user that context is low and ask how they ' +
-          'want to proceed. Do NOT autonomously save state or write handoff files unless the user asks.';
-    } else {
-      message = isGsdActive
-        ? `CONTEXT WARNING: ${usage}` +
-          'Context is getting limited. Avoid starting new complex work. If not between ' +
-          'defined plan steps, inform the user so they can prepare to pause.'
-        : `CONTEXT WARNING: ${usage}` +
-          'Be aware that context is getting limited. Avoid unnecessary exploration or ' +
-          'starting new complex work.';
-    }
+    const message = buildMessage({ level: currentLevel, isGsdActive, usage, autopause: autopauseView(cwd) });
 
     // #2289: the hookSpecificOutput.additionalContext envelope is only a valid
     // output shape for the context-injection events (PostToolUse, and AfterTool
@@ -609,4 +687,5 @@ if (require.main === module) {
 // carrying its own copy of the defaults would stay green if the constants were
 // edited. criticalStoppedAt lets the #4905 test pin the breadcrumb's day
 // without waiting on the detached record-session writer (#3726).
-module.exports = { resolveThresholds, WARNING_THRESHOLD, CRITICAL_THRESHOLD, criticalStoppedAt };
+// buildMessage is the pure message seam the #7029 autopause tests drive for every level x project x autopause case.
+module.exports = { resolveThresholds, WARNING_THRESHOLD, CRITICAL_THRESHOLD, criticalStoppedAt, buildMessage };

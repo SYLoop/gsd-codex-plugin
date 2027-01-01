@@ -49,6 +49,7 @@ exports.deriveReviewerSlugs = deriveReviewerSlugs;
 exports.normalizeConfiguredDefaultReviewers = normalizeConfiguredDefaultReviewers;
 exports.normalizeReviewerInstances = normalizeReviewerInstances;
 exports.resolveReviewerSelection = resolveReviewerSelection;
+const secrets_cjs_1 = require("./secrets.cjs");
 /**
  * Derive the reviewer-slug roster from a capability registry.
  *
@@ -123,6 +124,7 @@ function laneSlugForAlias(name, lanes) {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const roster = lanes ?? require('./review-lane-descriptor.cjs').REVIEWER_LANES;
         // `l.slug !== name`: an undetected canonical slug (`--codex` flag) is not an alias.
+        // eslint-disable-next-line local/named-args-spec-from-registry -- #6090: a lane's declared flag, not argv
         return roster.find((l) => l.slug !== name && l.flags.includes(`--${name}`))?.slug;
     }
     catch {
@@ -158,7 +160,7 @@ function normalizeConfiguredDefaultReviewers(rawValue) {
             continue;
         }
         if (!/^[a-zA-Z0-9_-]+$/.test(item)) {
-            errors.push(`invalid reviewer slug in review.default_reviewers: ${item}`);
+            errors.push(`invalid reviewer slug in review.default_reviewers: ${String((0, secrets_cjs_1.maskIfSecret)('review.default_reviewers', item))}`);
             continue;
         }
         const slug = item.toLowerCase();

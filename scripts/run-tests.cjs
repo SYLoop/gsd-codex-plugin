@@ -49,6 +49,14 @@ const {
   diffLiveConfig,
   formatViolations,
 } = require('./live-config-guard.cjs');
+const {
+  LEDGER_ENV: STATE_WRITE_LEDGER_ENV,
+  TEST_FILE_ENV: STATE_WRITE_TEST_FILE_ENV,
+  preloadShimSource,
+  nodeOptionsWithRequire,
+  readStateWriteLedger,
+  formatStateWriteReport,
+} = require('./raw-state-write-guard.cjs');
 
 const SUITES = ['all', 'unit', 'integration', 'install', 'security', 'slow', 'qa'];
 
@@ -223,8 +231,8 @@ function parseShardArg(value) {
 // Parse RUN_TESTS_SHARD_RESERVE (#4070) — "<index>:<weight>", e.g. "1:77":
 // give shard `index` (1-based) a virtual head start of `weight` LPT weight
 // units before any real file is placed. This is an advisory operator knob,
-// not a CLI flag with a hard-error contract like --shard: it is set from a
-// GitHub Actions matrix expression (test.yml), so a malformed or absent value
+// not a CLI flag with a hard-error contract like --shard: a caller sets it in
+// the environment (no workflow does since #8081), so a malformed or absent value
 // must degrade to "no reserve" rather than take the whole job down — the same
 // fail-open precedent as positiveNumberEnv elsewhere in this file. Returns
 // `null` for anything malformed; the caller is responsible for checking
@@ -267,14 +275,11 @@ function parseShardReserve(value) {
 // round-robin byte-identical — callers with no timing data lose nothing.
 //
 // `initialWeights` (#4070, optional): per-bin starting weight, indexed 0..
-// total-1 (bin 0 = shard 1). Some shards carry a FIXED cost this function has
-// no other way to see — test.yml pins four aux suites to shard 1 only, so
-// shard 1's real cost is always "its LPT-balanced unit-test slice PLUS that
-// fixed aux cost," while shards 2..N carry only their slice. Giving bin 0 a
-// virtual head start before any file is placed makes LPT route FEWER files to
-// it, converging every bin's FINAL total (assigned weight + its initial
-// weight) toward equal instead of converging raw assigned weight toward
-// equal — which is what left shard 1 structurally overloaded. Only meaningful
+// total-1 (bin 0 = shard 1). A shard can carry a FIXED cost this function has
+// no other way to see (until #8081, test.yml ran four other suites on shard 1).
+// A virtual head start for that bin before any file is placed makes LPT route
+// FEWER files to it, converging every bin's FINAL total (assigned weight + its
+// initial weight) toward equal instead of raw assigned weight. Only meaningful
 // on the weighted (LPT) path: the round-robin fallback below has no notion of
 // weight to rebalance around, so `initialWeights` is a no-op there — a caller
 // with no timing table has no basis to compute a meaningful reserve either.
@@ -353,7 +358,7 @@ function positiveNumberEnv(raw, fallback) {
 // call site in main() (win32 arithmetic derivation, backstop citations, and
 // the count-floor-vs-weight-ceiling explanation for the conformance pool).
 function defaultMaxFilesPerChunk(platform) {
-  return platform === 'win32' ? 22 : 60;
+  return platform === 'win32' ? 20 : 37;
 }
 
 // Per-chunk UNMEASURED-file-count budget default, by platform. See the
@@ -1780,8 +1785,8 @@ async function main() {
     // LPT weight units (same units fileWeightOf() already produces — no ms
     // conversion needed) BEFORE any file is placed, so the packer routes
     // fewer files to a shard that test.yml already knows carries a fixed
-    // extra cost outside this script's model (the aux suites pinned to shard
-    // 1 only). Every shard job of a run must build the IDENTICAL
+    // extra cost outside this script's model (no workflow sets it since
+    // #8081). Every shard job of a run must build the IDENTICAL
     // initialWeights array — the partition is recomputed independently in
     // each shard's own process, so a value that differed between them would
     // silently desync which files land where (the same hazard the `sig`
@@ -1991,6 +1996,13 @@ async function main() {
   // Lowered from 90 to 60 after #1575 — macOS Node 22 shard 2/3 chunk 2 (~80 files
   // including state.test.cjs, perf-*, worktree-cleanup) exceeded 600s with 90.
   //
+  // 2026-12-31 (#8081): from 60 to 37. The cap is a number of weight units, and
+  // one unit is the mean of the Linux table. The new table has a mean of 10,243ms
+  // (6,433ms before), so 60 units cost 615s, over the backstop when a runner is
+  // slow. 37 units cost 379s, and 398s with a mean 5% higher, so the cap holds
+  // CHUNK_WORKING_BUDGET_MS through a small rise of the mean.
+  // tests/run-tests-harness.test.cjs holds the cap to the committed table.
+  //
   // 2026-09-14: on `next` @ca8d9d4459 a Windows conformance chunk (shard 2/3,
   // chunk 4/6, 29 files) was KILLED at 600018ms against the 600000ms backstop.
   // The same shard/chunk position on PR #4726 (green, larger pool) measured
@@ -2005,6 +2017,17 @@ async function main() {
   // CHUNK_WORKING_BUDGET_MS is defined once, above partitionIsolatedFiles,
   // and shared with the isolation threshold so both derivations target the
   // same "healthy chunk" budget). 400000 / 18122 = 22.07 -> 22.
+  //
+  // 2026-12-25: the re-measured win32 table priced one weight unit at 18395ms,
+  // dearer than the rate above: 22 units cost 404688ms, over the working budget,
+  // and 21 cost 386293ms -> 21.
+  //
+  // 2026-12-31 (#7877): the Linux table has a higher mean, so one weight unit
+  // costs 19203ms on win32: 21 units cost 403271ms, over the working budget,
+  // and 20 cost 384068ms -> 20.
+  //
+  // 2026-12-31 (#8081): with the new Linux table one weight unit costs 18259ms
+  // on win32, so 20 units cost 365188ms. The cap stays 20.
   //
   // This cap is a WEIGHT floor here, not a count floor — an earlier version
   // of this comment claimed the opposite, misreading a single PACKED chunk's
@@ -2133,6 +2156,24 @@ async function main() {
   // success path; kept only long enough to read back on a timeout.
   const eventsDir = mkdtempSync(join(tmpdir(), 'gsd-run-tests-events-'));
 
+  // #5120 (ADR-4629 guard roster: no raw STATE.md write outside the seam): every
+  // chunk, and every subprocess its tests spawn that inherits NODE_OPTIONS, loads
+  // the raw STATE.md write check and appends to one ledger for the run, read after
+  // the last chunk. Created empty here so a missing ledger means the check broke,
+  // never that nothing was written (#5170). The ledger path rides inside a per-run
+  // preload shim rather than only in the environment: tests/helpers/isolated-env.cjs,
+  // the mandated child-env helper, strips every GSD_* variable but keeps NODE_OPTIONS.
+  // The shim is prepended, so a run-tests a test spawns names its own ledger before
+  // the outer run's shim does and keeps its children's writes out of the outer ledger.
+  const stateWriteLedgerPath = join(eventsDir, 'state-writes.ndjson');
+  writeFileSync(stateWriteLedgerPath, '');
+  const stateWritePreloadPath = join(eventsDir, 'raw-state-write-preload.cjs');
+  // The shim's source is the guard's own (preloadShimSource): it sets the preload marker
+  // the install sentinel records, so only a process that came through this shim counts
+  // against the chunk count below (a direct require of the guard does not).
+  writeFileSync(stateWritePreloadPath, preloadShimSource(stateWriteLedgerPath));
+  const stateWriteNodeOptions = nodeOptionsWithRequire(process.env.NODE_OPTIONS, stateWritePreloadPath);
+
   // #5071: when set, each chunk's per-file `test:summary` durations are
   // appended here (CI uploads the file per Windows shard; gen-test-timings
   // --platform turns it into the platform table). Removed from this process's
@@ -2194,6 +2235,8 @@ async function main() {
   const ledgerArgs = ['--require', ledgerPreloadPath];
   const ledgerOverhead = ledgerArgs.reduce((sum, a) => sum + a.length + 1, 0);
   const ledgerPathFor = (i) => join(eventsDir, `chunk-${String(i).padStart(3, '0')}.ledger.ndjson`);
+  // #7174: per-chunk directory of in-flight spawn markers (see process-seam.cjs).
+  const inflightDirFor = (i) => join(eventsDir, `chunk-${String(i).padStart(3, '0')}.inflight`);
 
   const FIXED_OVERHEAD = process.execPath.length + '--test'.length + concurrency.length + (forceExit ? '--test-force-exit'.length + 1 : 0) + reporterOverhead + ledgerOverhead + 8;
 
@@ -2231,8 +2274,8 @@ async function main() {
   // RUN_TESTS_CHUNK_TIMEOUT_MS.
   //
   // Correction: this used to be justified as "below the 20m job cap" — that is
-  // stale. The full-test lane is now SHARDED 3x with `timeout-minutes: 45` in
-  // .github/workflows/test.yml, and that budget is asserted by
+  // stale. The full Ubuntu lane now has seven shards with `timeout-minutes: 32`
+  // in .github/workflows/test.yml (#8081), and that budget is asserted by
   // tests/ci-test-job-timeout-budget.test.cjs. Consequence: the 600s
   // per-chunk cap below is now the BINDING constraint, not the job cap.
   // Evidence (measured 2026-08-28): windows shards ran 19m+ while every macos
@@ -2284,12 +2327,19 @@ async function main() {
   }
 
   let firstFailureExit = 0;
+  // #5120: chunks that were actually spawned, compared with the raw STATE.md write
+  // check's install sentinels after the loop (every spawned chunk is a node process
+  // that loads the shim; a chunk skipped after a timeout abort is not counted).
+  let chunksRun = 0;
+  // #5120: the test files of those chunks.
+  const stateWriteTestFilesRun = [];
   for (let i = 0; i < chunks.length; i++) {
     if (chunks.length > 1) {
       console.error(`run-tests: chunk ${i + 1}/${chunks.length} — ${chunks[i].length} files`);
     }
     const chunkEventsPath = eventsPathFor(i);
     const chunkLedgerPath = ledgerPathFor(i);
+    const chunkInflightDir = inflightDirFor(i);
     const chunkStartedAt = process.hrtime.bigint();
     // #4936: the timeout diagnostic is printed from runChunk's own timer the
     // moment the bound is exceeded — not from the result, which only arrives
@@ -2300,6 +2350,11 @@ async function main() {
       const elapsedMs = Number(process.hrtime.bigint() - chunkStartedAt) / 1e6;
       console.error(
         `run-tests: chunk ${i + 1}/${chunks.length} was killed after ${elapsedMs.toFixed(0)}ms`,
+      );
+      // #7174: spawns the seam started that never exited name the hang by evidence.
+      const killedInflightText = formatInflightMarkers(
+        `${i + 1}/${chunks.length}`,
+        readInflightMarkers(chunkInflightDir),
       );
       // #3889: name the file(s) in flight when the kill fired, using the
       // ndjson companion reporter's destination file (stdio:'inherit' means
@@ -2363,7 +2418,23 @@ async function main() {
           `(table last regenerated 2026-08-07; real Windows cost runs ~2.2x the recorded ` +
           `figure, so treat every number as a floor):\n${ranked}`,
       );
+      if (killedInflightText) console.error(killedInflightText);
     };
+    const chunkEnv = {
+      ...process.env,
+      GSD_RUN_TESTS_EVENTS_FILE: chunkEventsPath,
+      GSD_RUN_TESTS_LEDGER_FILE: chunkLedgerPath,
+      // #7174: process-seam writes one marker per spawn here while it runs.
+      GSD_SEAM_INFLIGHT_DIR: chunkInflightDir,
+      // #5473: lets tests/helpers/process-seam.cjs append a record for any
+      // slow or killed spawn to the same jsonl artifact CI already uploads.
+      // Absent when no export file is configured, so local runs write nothing.
+      ...(timingExportPath ? { GSD_SEAM_SPAWN_LOG_FILE: resolve(timingExportPath) } : {}),
+      [STATE_WRITE_LEDGER_ENV]: stateWriteLedgerPath,
+      NODE_OPTIONS: stateWriteNodeOptions,
+    };
+    // A run nested inside another run's test attributes its own writes.
+    delete chunkEnv[STATE_WRITE_TEST_FILE_ENV];
     const result = await runChunk(
       process.execPath,
       [
@@ -2375,21 +2446,15 @@ async function main() {
         ...chunks[i],
       ],
       {
-        env: {
-          ...process.env,
-          GSD_RUN_TESTS_EVENTS_FILE: chunkEventsPath,
-          GSD_RUN_TESTS_LEDGER_FILE: chunkLedgerPath,
-          // #5473: lets tests/helpers/process-seam.cjs append a record for any
-          // slow or killed spawn to the same jsonl artifact CI already uploads.
-          // Absent when no export file is configured, so local runs write nothing.
-          ...(timingExportPath ? { GSD_SEAM_SPAWN_LOG_FILE: resolve(timingExportPath) } : {}),
-        },
+        env: chunkEnv,
         timeoutMs: chunkTimeoutMs,
         graceMs: chunkKillGraceMs,
         onTimeout: reportChunkTimeout,
       },
     );
     const elapsedMs = Number(process.hrtime.bigint() - chunkStartedAt) / 1e6;
+    chunksRun++;
+    stateWriteTestFilesRun.push(...chunks[i]);
     // #5071: on every outcome — a failed or killed chunk's COMPLETED files
     // are still genuine measurements — and before the success path below
     // deletes the events file.
@@ -2436,6 +2501,11 @@ async function main() {
       } catch {
         // Best-effort; a missing/already-gone file is not an error here.
       }
+      try {
+        rmSync(chunkInflightDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort (#7174); the final eventsDir sweep removes any remainder.
+      }
       // #4020: bound peak temp usage to ONE chunk, not the whole run — sweep
       // the leaked fixture trees the chunk's tests left behind, then fail fast
       // if residue persists (a fixture nothing cleans, wedged open), before the
@@ -2462,6 +2532,23 @@ async function main() {
       console.error(
         `run-tests: chunk ${i + 1}/${chunks.length} failed after ${elapsedMs.toFixed(0)}ms`,
       );
+      // #3889: a chunk that did not finish on its own (killed from outside, or
+      // the child never ran) still names the file(s) in flight.
+      if (result.signal || result.error) {
+        const { files: inFlightFiles } = analyzeChunkEvents(chunkEventsPath);
+        if (inFlightFiles.length > 0) {
+          console.error(
+            `run-tests: chunk ${i + 1}/${chunks.length}: in flight when the chunk ended ` +
+              `(test:dequeue with no matching pass/fail): ${inFlightFiles.map((f) => basename(f)).join(', ')}`,
+          );
+        }
+      }
+      // #7174: a timed-out chunk already printed this from reportChunkTimeout.
+      const inflightText = formatInflightMarkers(
+        `${i + 1}/${chunks.length}`,
+        readInflightMarkers(chunkInflightDir),
+      );
+      if (inflightText) console.error(inflightText);
     } else if (!result.exitObserved) {
       // #4936: the kill was sent but the child's exit was never reported back
       // within the grace window — the state that used to hold the runner
@@ -2504,6 +2591,16 @@ async function main() {
     // remaining chunk anyway: the operator sees all failures in one pass,
     // and the first non-zero exit is reported at the end.
   }
+  // #5120: read before eventsDir is removed.
+  const stateWriteReport = formatStateWriteReport(readStateWriteLedger(stateWriteLedgerPath), {
+    chunksRun,
+    testFilesRun: stateWriteTestFilesRun,
+    shimPath: stateWritePreloadPath,
+    nodeOptions: stateWriteNodeOptions,
+  });
+  for (const line of stateWriteReport.lines) console.error(line);
+  if (stateWriteReport.failed && firstFailureExit === 0) firstFailureExit = 1;
+
   // #3889: sweep any events file the per-chunk success path didn't already
   // delete (a timeout diagnostic read one but left it on disk; an aborted
   // run may leave more that were never opened). All diagnostics that needed
@@ -2536,11 +2633,61 @@ async function main() {
   if (firstFailureExit !== 0) return firstFailureExit;
 }
 
+/**
+ * #7174: read the in-flight spawn markers tests/helpers/process-seam.cjs writes
+ * into `dir` (one JSON file per spawn that has started and not yet exited).
+ * Sorted by startedAt then file name. A missing dir yields []; an unreadable or
+ * unparseable file is skipped. Never throws: this observes a run.
+ */
+function readInflightMarkers(dir) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const marker = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (marker && typeof marker === 'object' && marker.type === 'seam:inflight') found.push({ name, marker });
+    } catch {
+      // Unreadable or half-written: skip.
+    }
+  }
+  const startedOf = (m) => (typeof m.startedAt === 'string' ? m.startedAt : '');
+  found.sort((a, b) => {
+    const sa = startedOf(a.marker);
+    const sb = startedOf(b.marker);
+    if (sa !== sb) return sa < sb ? -1 : 1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return found.map((f) => f.marker);
+}
+
+/** #7174: the operator-facing account of spawns still in flight; '' when none. */
+function formatInflightMarkers(chunkLabel, markers) {
+  if (!Array.isArray(markers) || markers.length === 0) return '';
+  const lines = [
+    `run-tests: chunk ${chunkLabel}: ${markers.length} spawn(s) still in flight (started, never exited):`,
+  ];
+  for (const m of markers) {
+    const argv = Array.isArray(m.argv) ? m.argv.join(' ') : '';
+    lines.push(
+      `  ${m.command} ${argv} (${m.file}) — started ${m.startedAt}, cwd ${m.cwd}, test pid ${m.testPid}`,
+    );
+  }
+  return lines.join('\n');
+}
+
 if (require.main === module) {
   runMain(main);
 }
 
 module.exports = {
+  readInflightMarkers,
+  formatInflightMarkers,
   suiteOf,
   ensureBuiltArtifacts,
   ensureBuiltHooks,

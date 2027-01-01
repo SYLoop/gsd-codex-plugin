@@ -36,7 +36,8 @@ const { ERROR_REASON } = io;
 // ─── Implementation ───────────────────────────────────────────────────────────
 function routeCjsCommandFamily({ args, subcommands, handlers, defaultSubcommand, unsupported = {}, unknownMessage, error, cwd, raw, }) {
     routeHubCommandFamily({
-        family: '__legacy_cjs_family__',
+        // #7891: the audit record names the command by this family.
+        family: args[0],
         args,
         subcommands,
         handlers,
@@ -55,7 +56,7 @@ function routeCjsCommandFamily({ args, subcommands, handlers, defaultSubcommand,
  * CommandRoutingHub's typed Result contract instead of ad-hoc per-router
  * lookup + error handling branches.
  */
-function routeHubCommandFamily({ family, args, subcommands, handlers, defaultSubcommand, unsupported = {}, unknownMessage, error, cwd, raw, }) {
+function routeHubCommandFamily({ family, args, subcommands, handlers, defaultSubcommand, unsupported = {}, unknownMessage, error, cwd, raw, recordedArgs, }) {
     const subcommand = args[1] || defaultSubcommand;
     if (subcommand && unsupported[subcommand]) {
         error(unsupported[subcommand]);
@@ -96,7 +97,7 @@ function routeHubCommandFamily({ family, args, subcommands, handlers, defaultSub
     const result = hub.dispatch({
         family,
         subcommand,
-        args: args.slice(2),
+        args: recordedArgs ?? args.slice(2),
         cwd,
         raw,
     });
@@ -130,11 +131,11 @@ function routeHubCommandFamily({ family, args, subcommands, handlers, defaultSub
         error(result.reason);
         return;
     }
-    if (result.kind === ERROR_KINDS.VerificationStatusInvalid) {
-        // #5118: the Result carries the VerificationStatusError's own message and
+    if (result.kind === ERROR_KINDS.VerificationStatusInvalid || result.kind === ERROR_KINDS.LockUnavailable) {
+        // #5118, #7517: the Result carries the thrown error's own message and
         // reason — the error owns its ERROR_REASON; nothing here restates it.
-        const invalid = result;
-        error(invalid.message, invalid.reason);
+        const typed = result;
+        error(typed.message, typed.reason);
         return;
     }
     error(result.message);

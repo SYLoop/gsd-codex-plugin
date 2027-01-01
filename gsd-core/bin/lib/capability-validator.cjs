@@ -195,6 +195,8 @@ const KEBAB_RE = /^[a-z][a-z0-9-]*$/;
 const VALID_ROLES = new Set(['feature', 'runtime', 'reviewer']);
 const VALID_TIERS = new Set(['core', 'standard', 'full']);
 const VALID_ON_ERROR = new Set(['skip', 'halt']);
+// The shape of steps[].ref.command, as gsd-core/references/loop-hook-dispatch.md names it.
+const REF_COMMAND_RE = /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/;
 const RUNTIME_COMPAT_WILDCARD = '*';
 
 // ── ADR-1244 D1: versioned-manifest envelope ─────────────────────────────────
@@ -344,6 +346,40 @@ function validateVersionEnvelope(cap) {
   return errors;
 }
 
+/** #7971: the longest config name in a manifest. The consent text walks each part of a name. */
+const MAX_CONFIG_NAME_CHARS = 256;
+
+/**
+ * #7971: one error for each config name of a manifest that is longer than the limit: a key of the
+ * `config` section, the `activationKey`, a `when` or `pointFrom`, a name in the `configValues` of a
+ * contribution, and each `…Key` field of a lane.
+ */
+function validateConfigNameLengths(cap) {
+  const body = (v) => (typeof v === 'object' && v !== null ? v : {});
+  const named = Object.keys(body(cap.config)).map((key) => ['config key', key]);
+  named.push(['activationKey', cap.activationKey]);
+  for (const list of ['steps', 'contributions', 'gates']) {
+    if (!Array.isArray(cap[list])) continue;
+    cap[list].forEach((entry, i) => {
+      for (const field of ['when', 'pointFrom']) named.push([list + '[' + i + '].' + field, body(entry)[field]]);
+      if (list !== 'contributions') return;
+      for (const [alias, name] of Object.entries(body(body(entry).configValues))) {
+        named.push([list + '[' + i + '].configValues.' + describeKey(alias), name]);
+      }
+    });
+  }
+  const lane = body(cap.reviewer);
+  for (const [prefix, fields] of [['reviewer', lane], ['reviewer.invoke', body(lane.invoke)], ['reviewer.probe', body(lane.probe)]]) {
+    for (const [field, name] of Object.entries(fields)) {
+      if (field.endsWith('Key')) named.push([prefix + '.' + describeKey(field), name]);
+    }
+  }
+  return named
+    .filter(([, name]) => typeof name === 'string' && name.length > MAX_CONFIG_NAME_CHARS)
+    .map(([field, name]) => 'capability "' + describeKey(cap.id) + '" ' + field + ' is longer than ' +
+      MAX_CONFIG_NAME_CHARS + ' characters: "' + describeKey(name) + '"');
+}
+
 /**
  * Validate a single capability declaration.
  *
@@ -395,6 +431,7 @@ function validateCapability(cap, folderId) {
 
   // ── Versioned-manifest envelope (ADR-1244 D1) ──────────────────────────────
   errors.push(...validateVersionEnvelope(cap));
+  errors.push(...validateConfigNameLengths(cap));
 
   // ── Role-specific body ────────────────────────────────────────────────────
 
@@ -658,6 +695,10 @@ function validateFeatureBody(cap) {
               'absolute path, or ".." segment) — it contains unsafe characters: ' + JSON.stringify(h.script),
             );
           }
+          // #6533 (ADR-6178 D1): lifecycle hooks are not dispatched at loop points, so they have no context.
+          if (Object.prototype.hasOwnProperty.call(h, 'executionContexts')) {
+            errors.push('hooks[' + i + '].executionContexts is valid only on steps, contributions and gates (lifecycle hooks are not dispatched at loop points)');
+          }
           // #1634: optional tool-scoping `matcher` (a settings.json concept — exact tool name,
           // pipe-separated list, wildcard, or regex; e.g. "Write|Edit"). When present it must be a
           // non-empty string without control characters; absent => match-all (omitted at projection
@@ -684,16 +725,21 @@ function validateFeatureBody(cap) {
     }
   }
 
-  // Build the declared skill/agent sets for ref membership checks (used in validateStep).
-  // Only build these if the arrays are valid (already validated above).
+  // Build the declared skill/agent/command-family sets for ref membership checks (used in
+  // validateStep). Only build these if the arrays are valid (already validated above).
   const declaredSkills = Array.isArray(cap.skills) ? new Set(cap.skills.filter((s) => typeof s === 'string')) : null;
   const declaredAgents = Array.isArray(cap.agents) ? new Set(cap.agents.filter((a) => typeof a === 'string')) : null;
+  // `commands` is optional: an absent one declares no family.
+  const commands = cap.commands === undefined ? [] : cap.commands;
+  const declaredCommands = Array.isArray(commands)
+    ? new Set(commands.map((c) => c?.family).filter((f) => typeof f === 'string'))
+    : null;
 
   if (!Array.isArray(cap.steps)) {
     errors.push('steps must be an array');
   } else {
     for (let i = 0; i < cap.steps.length; i++) {
-      errors.push(...validateStep(cap.steps[i], 'steps[' + i + ']', declaredSkills, declaredAgents));
+      errors.push(...validateStep(cap.steps[i], 'steps[' + i + ']', declaredSkills, declaredAgents, declaredCommands));
     }
   }
 
@@ -907,8 +953,8 @@ const VALID_CONFIG_FORMATS = new Set(['settings-json', 'toml', 'markdown', 'mark
 // 'none' added #2103 — Marketplace/VSIX-distributed hosts (e.g. VS Code) with
 // no file-projected config directory at all.
 const VALID_CONFIG_HOME_KINDS = new Set(['dot-home', 'dot-home-nested', 'xdg', 'generic-agents-root', 'none']);
-const VALID_COMMAND_STYLES = new Set(['slash-hyphen', 'shell-var']);
-const VALID_HOOKS_SURFACES = new Set(['settings-json', 'codex-hooks-json', 'cursor-hooks-json', 'copilot-inline', 'cline-rules', 'kimi-hooks-toml', 'windsurf-hooks-json', 'none']);
+const VALID_COMMAND_STYLES = new Set(['slash-hyphen', 'shell-var', 'skill-slash']);
+const VALID_HOOKS_SURFACES = new Set(['settings-json', 'codex-hooks-json', 'cursor-hooks-json', 'copilot-inline', 'cline-rules', 'kimi-hooks-toml', 'windsurf-hooks-json', 'antigravity-hooks-json', 'none']);
 const VALID_HOOK_EVENTS = new Set(['claude', 'gemini']);
 // extensionEvents — the plugin/extension-system event dialect (ADR-1239 amendment / #1943).
 // DISTINCT from hookEvents (managed-hook dialect): extensionEvents describes the
@@ -1099,6 +1145,10 @@ const DENIED_LANE_ENV_KEYS = new Set([
 // lane is invoked from data, an unset host with no declared default would POST to a garbage URL.
 const HTTP_ONLY_INVOKE_FIELDS  = ['hostConfigKey', 'defaultHost', 'path', 'modelDiscovery', 'fallbackModel'];
 
+// #7971: a request path is appended to the host and must not change it. The same rule as
+// `isRequestPath` in review-lane-invocation; a parity test holds the two together.
+const REQUEST_PATH_RE = /^\/(?![/\\])/;
+
 // Feature-only fields are as forbidden on a lane-only capability as on a runtime
 // one; a `role: "reviewer"` capability owns no artefacts and wires no loop point.
 const FEATURE_FIELDS_FORBIDDEN_ON_REVIEWER = ['skills', 'agents', 'steps', 'contributions', 'gates', 'hooks', 'activationKey', 'taskContentResolver'];
@@ -1106,7 +1156,7 @@ const FEATURE_FIELDS_FORBIDDEN_ON_REVIEWER = ['skills', 'agents', 'steps', 'cont
 // GATE A: installSurface → allowed hooksSurface values (DEFECT.GENERATIVE-FIX: parity invariant)
 // Derived from the actual pairings in the 16 real runtime descriptors.
 const INSTALL_SURFACE_TO_ALLOWED_HOOKS_SURFACES = new Map([
-  ['settings-json',        new Set(['settings-json', 'none'])],
+  ['settings-json',        new Set(['settings-json', 'antigravity-hooks-json', 'none'])],
   ['codex-toml',           new Set(['codex-hooks-json'])],
   ['copilot-instructions', new Set(['copilot-inline'])],
   ['cline-rules',          new Set(['cline-rules'])],
@@ -1377,7 +1427,7 @@ function validateRuntimeBody(cap) {
   // artifactLayout — structured { global, local } per ADR-1016 Decision 3
   errors.push(...validateArtifactLayout(cap.id || '(unknown)', r.artifactLayout));
 
-  // commandStyle — closed 2-enum (ADR-1016 Decision 4); inline literal guard (CodeQL barrier)
+  // commandStyle — closed 3-enum (ADR-1016 Decision 4); inline literal guard (CodeQL barrier)
   if (r.commandStyle === '__proto__' || r.commandStyle === 'constructor' || r.commandStyle === 'prototype') {
     errors.push('runtime.commandStyle "' + r.commandStyle + '" is a reserved name');
   } else if (!VALID_COMMAND_STYLES.has(r.commandStyle)) {
@@ -1680,6 +1730,18 @@ function validateRuntimeBody(cap) {
         );
       }
 
+      // backgroundSurvivesHeadless — #6119. OPTIONAL, like isolation: added after descriptors
+      // already existed, so requiring it would invalidate every descriptor authored before it.
+      // Only a PRESENT value is checked.
+      if (d.backgroundSurvivesHeadless !== undefined
+        && typeof d.backgroundSurvivesHeadless !== 'boolean'
+        && d.backgroundSurvivesHeadless !== 'undocumented') {
+        errors.push(
+          'runtime.hostIntegration.dispatch.backgroundSurvivesHeadless must be a boolean or "undocumented" (got: '
+          + JSON.stringify(d.backgroundSurvivesHeadless) + ')',
+        );
+      }
+
       // isolation — ADR-1239 Codex-binding amendment (#2584).
       // OPTIONAL, like effortSurface: added after descriptors already existed,
       // so requiring it would invalidate every descriptor authored before it —
@@ -1790,6 +1852,14 @@ function validateRuntimeBody(cap) {
       if (oe.modelFlag !== undefined && oe.modelFlag !== null && typeof oe.modelFlag !== 'string') {
         errors.push(
           'runtime.orchestratorExec.modelFlag must be a string or null (got: ' + JSON.stringify(oe.modelFlag) + ')',
+        );
+      }
+
+      // promptStdinArg — optional; string or null (#7147). The argument that makes the host read the
+      // executor prompt from stdin (codex: -).
+      if (oe.promptStdinArg !== undefined && oe.promptStdinArg !== null && typeof oe.promptStdinArg !== 'string') {
+        errors.push(
+          'runtime.orchestratorExec.promptStdinArg must be a string or null (got: ' + JSON.stringify(oe.promptStdinArg) + ')',
         );
       }
     }
@@ -1955,8 +2025,9 @@ const REVIEWER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhi
  *      step and needs its own window.
  *
  * Kept in sorted order, and `tests/reviewer-manifest-body.test.cjs` asserts this
- * set equals the keys the shipped manifests actually declare, so the list cannot
- * silently rot away from reality (DEFECT.GENERATIVE-FIX).
+ * set, less `DEPRECATED_HOST_BEHAVIORS`, equals the keys the shipped manifests
+ * actually declare, so the list cannot silently rot away from reality
+ * (DEFECT.GENERATIVE-FIX).
  */
 const KNOWN_HOST_BEHAVIORS = new Set([
   // #2586: declares runtime-level feature axes GSD does not/cannot support on
@@ -1982,6 +2053,7 @@ const KNOWN_HOST_BEHAVIORS = new Set([
   'contentRewriteProfile',
   'defaultHomeIncludeRoot',
   'doneBannerStyle',
+  'embedsAgentReferences',
   'flatCommandDir',
   'frontmatterDialect',
   'globalDirResolver',
@@ -2029,7 +2101,6 @@ const KNOWN_HOST_BEHAVIORS = new Set([
   'skillPriorityFrontmatter',
   'skillsGlobalOnboarding',
   'skillsManifestPrefix',
-  'skipCompactAgents',
   'skipHomePrefixSubstitution',
   'skipRuntimeDefaultsStamp',
   'skipSettingsUi',
@@ -2044,6 +2115,21 @@ const KNOWN_HOST_BEHAVIORS = new Set([
   'verificationStyle',
   'writeCategoryDescription',
 ]);
+
+/**
+ * `KNOWN_HOST_BEHAVIORS` keys that are deprecated: still honored, so an
+ * out-of-tree descriptor that sets one keeps working and draws no warning, but
+ * no shipped manifest declares one, and each is removed from the vocabulary in
+ * a later release. `tests/reviewer-manifest-body.test.cjs` checks both halves
+ * for every key here: it is in the vocabulary, and no shipped manifest
+ * declares it. List each entry with the issue that deprecates it and the one
+ * that removes it.
+ *
+ * `hyphenNameAgentBody` (#6054, no removal issue yet) has no effect, because
+ * every installed agent body names commands in the runtime form; it draws its
+ * own `IGNORED_HOST_BEHAVIOR` notice.
+ */
+const DEPRECATED_HOST_BEHAVIORS = new Set(['hyphenNameAgentBody']);
 
 /**
  * Frozen reason codes for the non-fatal reviewer diagnostics (ADR-2782 D4.3).
@@ -2065,6 +2151,8 @@ const REVIEWER_WARNING = Object.freeze({
   REMOVED_HOST_BEHAVIOR: 'removed_host_behavior',
   /** A `runtime.hostBehaviors` key outside the closed vocabulary. */
   UNKNOWN_HOST_BEHAVIOR: 'unknown_host_behavior',
+  /** A deprecated `runtime.hostBehaviors` key that no longer does anything. */
+  IGNORED_HOST_BEHAVIOR: 'ignored_host_behavior',
 });
 
 /** Dotted path of the field removed by ADR-2782 D9 / #2801. */
@@ -2275,6 +2363,23 @@ function collectReviewerWarningRecordFields(cap) {
           '⚠ capability "' + capId + '" ' + REMOVED_REVIEWER_CLI_FIELD + ' was removed (ADR-2782 D9) ' +
           '— ignored, and it contributes no reviewer lane. Declare a `reviewer` body instead; see ' +
           'docs/how-to/ship-a-reviewer-lane.md',
+      });
+    }
+
+    // #6054: known, so it draws no unknown-key record, but an author should hear it does nothing.
+    if (
+      typeof hostBehaviors === 'object'
+      && hostBehaviors !== null
+      && !Array.isArray(hostBehaviors)
+      && Object.prototype.hasOwnProperty.call(hostBehaviors, 'hyphenNameAgentBody')
+    ) {
+      records.push({
+        code: REVIEWER_WARNING.IGNORED_HOST_BEHAVIOR,
+        capId,
+        field: 'runtime.hostBehaviors.hyphenNameAgentBody',
+        message:
+          '⚠ capability "' + capId + '" runtime.hostBehaviors.hyphenNameAgentBody is deprecated and ignored ' +
+          '— installed agent bodies always name commands in the runtime\'s form; remove the key',
       });
     }
 
@@ -2633,6 +2738,8 @@ function validateLaneProbe(ctx, probe) {
     }
     if (typeof probe.path !== 'string' || probe.path.length === 0) {
       errors.push(ctx + ' reviewer.probe.path must be a non-empty string for kind "http-reachable"');
+    } else if (!REQUEST_PATH_RE.test(probe.path)) {
+      errors.push(ctx + ' reviewer.probe.path must start with one "/" that no "/" or "\\" follows');
     }
   } else {
     if (probe.hostConfigKey !== undefined) {
@@ -2645,9 +2752,17 @@ function validateLaneProbe(ctx, probe) {
 
   if (needsBound) {
     if (!isPositiveIntegerMs(probe.timeoutMs)) {
+      // #6054: named in the form the project's runtime registers; required here, on the error path only.
+      let review = 'review';
+      try {
+        review = require('./runtime-slash.cjs').runtimeCommand(process.cwd(), 'review');
+      } catch (err) {
+        // An unbuilt clone has no compiled runtime-slash; the validation error must still be reported.
+        if (err.code !== 'MODULE_NOT_FOUND') throw err;
+      }
       errors.push(
         ctx + ' reviewer.probe.timeoutMs must be a positive integer of milliseconds for kind "' +
-        probe.kind + '" — an unbounded probe hangs every /gsd-review invocation ' +
+        probe.kind + '" — an unbounded probe hangs every ' + review + ' invocation ' +
         '(got: ' + describeValue(probe.timeoutMs) + ')',
       );
     }
@@ -2834,6 +2949,8 @@ function validateHttpInvoke(ctx, invoke) {
 
   if (typeof invoke.path !== 'string' || invoke.path.length === 0) {
     errors.push(ctx + ' reviewer.invoke.path must be a non-empty string for transport "openai-http" (e.g. "/v1/chat/completions")');
+  } else if (!REQUEST_PATH_RE.test(invoke.path)) {
+    errors.push(ctx + ' reviewer.invoke.path must start with one "/" that no "/" or "\\" follows');
   }
 
   errors.push(...validateEnumField(ctx, 'reviewer.invoke.modelDiscovery', invoke.modelDiscovery, VALID_MODEL_DISCOVERY));
@@ -2955,6 +3072,175 @@ function validateFragment(fragment, prefix) {
   return errors;
 }
 
+// ─── Execution contexts (#6533, ADR-6178 D1, D2, D5) ─────────────────────────
+
+const EXECUTION_CONTEXTS = new Set(['phase', 'quick']);
+
+/**
+ * The optional `executionContexts` field of a step, contribution or gate: a non-empty array of distinct values of
+ * `"phase"` and `"quick"`. An empty array, a duplicate, another value and a non-array value are errors.
+ *
+ * @param {object} hook
+ * @param {string} prefix
+ * @returns {string[]}
+ */
+function validateExecutionContexts(hook, prefix) {
+  if (!Object.prototype.hasOwnProperty.call(hook, 'executionContexts')) return [];
+  const value = hook.executionContexts;
+  if (!Array.isArray(value) || value.length === 0) {
+    return [prefix + '.executionContexts must be a non-empty array of "phase" and "quick" (got: ' + describeValue(value) + ')'];
+  }
+  const errors = [];
+  for (const v of value) {
+    if (typeof v !== 'string' || !EXECUTION_CONTEXTS.has(v)) {
+      errors.push(prefix + '.executionContexts entries must be "phase" or "quick" (got: ' + describeValue(v) + ')');
+    }
+  }
+  if (new Set(value).size !== value.length) errors.push(prefix + '.executionContexts must not repeat a value');
+  return errors;
+}
+
+/** Whether a hook runs in the phase loop: the field absent, or listing "phase". */
+function runsInPhase(hook) {
+  return !Object.prototype.hasOwnProperty.call(hook, 'executionContexts') ||
+    (Array.isArray(hook.executionContexts) && hook.executionContexts.includes('phase'));
+}
+
+/** Whether a hook is annotated: its field lists "quick". */
+function isAnnotated(hook) {
+  return Array.isArray(hook.executionContexts) && hook.executionContexts.includes('quick');
+}
+
+/**
+ * The quick cells, joined from the generated QUICK_HOST_CONTRACT (which cells exist) and the hand-authored version
+ * table (each cell's first version and gating mode). A cell the table does not date is left out here; the parity
+ * test fails on it.
+ *
+ * @returns {Array<{host: string, point: string, kind: string, into: string|null, mode: string, since: string}>}
+ */
+function quickCells() {
+  const { QUICK_HOST_CONTRACT = [] } = require('./loop-host-contract.cjs');
+  const { QUICK_CELL_VERSIONS } = require('./quick-cell-versions.cjs');
+  const out = [];
+  for (const { host, cells } of QUICK_HOST_CONTRACT) {
+    for (const c of cells) {
+      const row = QUICK_CELL_VERSIONS.find((v) => v.host === host && v.point === c.point && v.kind === c.kind && (v.into || null) === (c.into || null));
+      if (row) out.push({ host, point: c.point, kind: c.kind, into: c.into || null, mode: c.mode, since: row.since });
+    }
+  }
+  return out;
+}
+
+/**
+ * The artifacts each quick host writes itself (ADR-6178 D5): the point from which each is there, and the mode it needs.
+ * LOOP_HOST_CONTRACT's core artifacts describe the phase loop: a quick task has a CONTEXT.md only under `--discuss`
+ * and never a UAT.md. Its VERIFICATION.md is there only under `--validate`. An increment that adds a host, or a host's later cells, adds its artifacts here.
+ */
+const QUICK_HOST_ARTIFACTS = Object.freeze({
+  quick: Object.freeze([
+    Object.freeze({ artifact: 'CONTEXT.md', point: 'discuss:post', mode: 'discuss' }),
+    Object.freeze({ artifact: 'RESEARCH.md', point: 'plan:pre', mode: 'research' }),
+    Object.freeze({ artifact: 'PLAN.md', point: 'plan:post', mode: 'always' }),
+    Object.freeze({ artifact: 'SUMMARY.md', point: 'execute:post', mode: 'always' }),
+    Object.freeze({ artifact: 'VERIFICATION.md', point: 'verify:post', mode: 'validate' }),
+  ]),
+});
+
+/** The phase loop's core artifacts in the same form: each there from its step's last point, whatever the mode. */
+const PHASE_HOST_ARTIFACTS = Object.entries(HOST_ARTIFACT_EARLIEST_POINT_IDX)
+  .map(([artifact, idx]) => ({ artifact, point: POINT_ORDER[idx], mode: 'always' }));
+
+/** The cells (any host) that serve one hook's shape: its point, kind and, for a contribution, its target. */
+function cellsForShape(cells, hook, kind) {
+  return cells.filter((c) => c.point === hook.point && c.kind === kind && (kind !== 'contribution' || c.into === hook.into));
+}
+
+/** The annotated hooks of a capability, as { hook, kind, label }. */
+function annotatedHooks(cap) {
+  const out = [];
+  for (const [list, kind] of [[cap.steps, 'step'], [cap.contributions, 'contribution'], [cap.gates, 'gate']]) {
+    (Array.isArray(list) ? list : []).forEach((hook, i) => {
+      if (hook && typeof hook === 'object' && isAnnotated(hook)) out.push({ hook, kind, label: kind + ' ' + i + ' at "' + hook.point + '"' });
+    });
+  }
+  return out;
+}
+
+/**
+ * ADR-6178 D1: an annotated hook whose shape no quick host supports is an error (an unsupported point, kind or
+ * target), and its capability's `engines.gsd` must exclude every core older than the first version in which some
+ * quick host supports each of its shapes.
+ *
+ * @param {object} cap
+ * @param {string} prefix
+ * @param {ReadonlyArray<object>} [cells]
+ * @returns {string[]}
+ */
+function validateQuickShapes(cap, prefix, cells = quickCells()) {
+  const errors = [];
+  let floor = null;
+  const { compareSemverCore } = require('./semver-compare.cjs');
+  for (const { hook, kind, label } of annotatedHooks(cap)) {
+    const serving = cellsForShape(cells, hook, kind);
+    if (serving.length === 0) {
+      errors.push(prefix + ' ' + label + (kind === 'contribution' ? ' into "' + hook.into + '"' : '') +
+        ' lists "quick" in executionContexts, but no quick host supports that shape; remove "quick" to keep it a phase-loop hook');
+      continue;
+    }
+    const first = serving.map((c) => c.since).sort(compareSemverCore)[0];
+    if (floor === null || compareSemverCore(first, floor) > 0) floor = first;
+  }
+  if (floor === null) return errors;
+  return errors.concat(engineFloorErrors(cap, floor, prefix + ' has hooks that list "quick" in executionContexts (quick cells first supported in GSD ' + floor + ')'));
+}
+
+/**
+ * ADR-6178 D1, D3: warnings for a capability's annotated hooks of a valid shape.
+ *
+ * - A `query` gate: no core `check` verb answers for a quick task (src/check-command-router.cts refuses the quick
+ *   flags), so the gate always errors and follows its `onError`. The shape stays valid: a later check can answer it.
+ * - An `engines.gsd` that admits a core on which one host's cell for the shape does not exist yet, though another host
+ *   supports the shape there. That host skips the cell by design. A range that admits a core older than every host's
+ *   cell for the shape is validateQuickShapes's error, not a warning here.
+ *
+ * @param {object} cap
+ * @param {ReadonlyArray<object>} [cells]  The quick cells (defaults to the generated contract joined with the table).
+ * @returns {string[]}
+ */
+function collectQuickCellWarnings(cap, cells) {
+  try {
+    if (!cap || typeof cap !== 'object' || cap.role !== 'feature') return [];
+    const all = cells || quickCells();
+    const range = cap.engines && cap.engines.gsd;
+    const hasRange = typeof range === 'string' && range.trim() !== '';
+    const { semverSatisfies, compareSemverCore } = require('./semver-compare.cjs');
+    const warnings = [];
+    for (const { hook, kind, label } of annotatedHooks(cap)) {
+      const serving = cellsForShape(all, hook, kind);
+      if (serving.length === 0) continue;
+      if (kind === 'gate' && hook.check && typeof hook.check === 'object' && Object.prototype.hasOwnProperty.call(hook.check, 'query')) {
+        warnings.push('capability "' + cap.id + '" ' + label + ': no core check answers a query gate for a quick task yet, so check.query ' +
+          JSON.stringify(hook.check.query) + ' always errors there and ' +
+          (hook.onError === 'halt' ? 'onError "halt" stops every quick task' : 'onError "skip" lets every quick task pass') +
+          '; use a predicate gate, or remove "quick" from executionContexts');
+      }
+      if (!hasRange) continue;
+      const earliest = serving.map((c) => c.since).sort(compareSemverCore)[0];
+      if (olderCoreProbes(earliest).some((v) => semverSatisfies(v, range))) continue;
+      for (const cell of serving.filter((c) => compareSemverCore(c.since, earliest) > 0)) {
+        const admitted = olderCoreProbes(cell.since).find((v) => semverSatisfies(v, range));
+        if (admitted !== undefined) {
+          warnings.push('capability "' + cap.id + '" ' + label + ': engines.gsd ' + JSON.stringify(range) + ' admits GSD ' + admitted +
+            ', where the ' + cell.host + ' host has no ' + cell.point + ' ' + kind + ' cell (first in ' + cell.since + '); that host skips it there');
+        }
+      }
+    }
+    return warnings;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Validate a single step entry.
  *
@@ -2964,9 +3250,12 @@ function validateFragment(fragment, prefix) {
  *                                   or null if the skills array was not valid (skip membership check).
  * @param {Set|null} declaredAgents  Set of agent names declared in this capability's agents array,
  *                                   or null if the agents array was not valid (skip membership check).
+ * @param {Set|null} declaredCommands Set of command families declared in this capability's commands
+ *                                   array (empty when absent), or null if `commands` is present and
+ *                                   not an array (skip membership check).
  * @returns {string[]}
  */
-function validateStep(step, prefix, declaredSkills, declaredAgents) {
+function validateStep(step, prefix, declaredSkills, declaredAgents, declaredCommands) {
   const errors = [];
 
   if (!VALID_LOOP_POINTS.has(step.point)) {
@@ -3016,6 +3305,16 @@ function validateStep(step, prefix, declaredSkills, declaredAgents) {
     }
     if (hasCommand && typeof step.ref.command !== 'string') {
       errors.push(prefix + '.ref.command must be a string');
+    } else if (hasCommand && !REF_COMMAND_RE.test(step.ref.command)) {
+      errors.push(
+        prefix + '.ref.command ' + JSON.stringify(step.ref.command) + ' must match ' + String(REF_COMMAND_RE),
+      );
+    } else if (hasCommand && declaredCommands !== null && !declaredCommands.has(step.ref.command.split(' ')[0])) {
+      // #7971: a step names only a command of its own capability.
+      errors.push(
+        prefix + '.ref.command "' + step.ref.command + '" is not declared in this capability\'s commands: [' +
+        [...declaredCommands].join(', ') + ']',
+      );
     }
   }
 
@@ -3059,6 +3358,8 @@ function validateStep(step, prefix, declaredSkills, declaredAgents) {
     errors.push(prefix + '.onError must be "skip" or "halt" (got: ' + step.onError + ')');
   }
 
+  errors.push(...validateExecutionContexts(step, prefix));
+
   return errors;
 }
 
@@ -3099,6 +3400,8 @@ function validateContribution(contrib, prefix) {
     errors.push(prefix + '.onError must be "skip" or "halt" if present');
   }
 
+  errors.push(...validateExecutionContexts(contrib, prefix));
+
   return errors;
 }
 
@@ -3138,6 +3441,8 @@ function validateGate(gate, prefix) {
   if (!VALID_ON_ERROR.has(gate.onError)) {
     errors.push(prefix + '.onError must be "skip" or "halt" (got: ' + gate.onError + ')');
   }
+
+  errors.push(...validateExecutionContexts(gate, prefix));
 
   return errors;
 }
@@ -3246,6 +3551,7 @@ function validateAgainstContract(cap, capId) {
   }
 
   errors.push(...validateEngineForNewerPoints(cap, prefix));
+  errors.push(...validateQuickShapes(cap, prefix));
 
   return errors;
 }
@@ -3263,16 +3569,19 @@ function validateEngineForNewerPoints(cap, prefix) {
   const hooks = [].concat(cap.steps || [], cap.contributions || [], cap.gates || []);
   const gated = [...new Set(hooks.map((h) => h && h.point).filter((p) => typeof p === 'string' && Object.prototype.hasOwnProperty.call(POINT_MIN_ENGINE, p)))];
   if (gated.length === 0) return [];
-  const { semverSatisfies, compareSemverCore } = require('./semver-compare.cjs');
+  const { compareSemverCore } = require('./semver-compare.cjs');
   const minVersion = gated.map((p) => POINT_MIN_ENGINE[p]).sort(compareSemverCore).pop();
+  return engineFloorErrors(cap, minVersion, prefix + ' declares a hook at ' + gated.join(', ') + ' (introduced in GSD ' + minVersion + ')');
+}
+
+/** The error, if any, of a capability whose `engines.gsd` is absent or admits a core older than `floor`; `why` opens it. */
+function engineFloorErrors(cap, floor, why) {
+  const { semverSatisfies } = require('./semver-compare.cjs');
   const range = cap.engines && cap.engines.gsd;
-  const message = prefix + ' declares a hook at ' + gated.join(', ') + ' (introduced in GSD ' + minVersion + ') so engines.gsd must exclude older cores, e.g. ">=' + minVersion + '"';
+  const message = why + ' so engines.gsd must exclude older cores, e.g. ">=' + floor + '"';
   if (typeof range !== 'string' || range.trim() === '') return [message + '; engines.gsd is absent'];
-  const admitted = olderCoreProbes(minVersion).find((v) => semverSatisfies(v, range));
-  if (admitted !== undefined) {
-    return [message + '; engines.gsd ' + JSON.stringify(range) + ' still admits ' + admitted];
-  }
-  return [];
+  const admitted = olderCoreProbes(floor).find((v) => semverSatisfies(v, range));
+  return admitted === undefined ? [] : [message + '; engines.gsd ' + JSON.stringify(range) + ' still admits ' + admitted];
 }
 
 /**
@@ -3290,41 +3599,67 @@ function validateEngineForNewerPoints(cap, prefix) {
  * @param {Map<string, object>} capMap  Fully-validated capability map.
  * @returns {string[]}                  Array of error strings.
  */
-function validateConsumesGlobal(capMap) {
-  const errors = [];
-
-  // Build producedAtPoint: artifact → earliest POINT_ORDER index at which it is produced.
-  // Seed with host artifacts (C1: available from their step's :post point).
-  // Host-artifact entries are tagged {pointIdx, isHost:true} so they are never excluded by
-  // the self-consume check.
-  const producedAtPoint = Object.create(null);
-  for (const [artifact, postIdx] of Object.entries(HOST_ARTIFACT_EARLIEST_POINT_IDX)) {
-    if (artifact === '__proto__' || artifact === 'constructor' || artifact === 'prototype') continue;
-    producedAtPoint[artifact] = postIdx;
-  }
-
-  // Build a richer per-artifact producer list for the self-consume check.
-  // Each entry: { pointIdx, capId, stepIdx } — identifies which cap+step produced the artifact.
-  // Host artifacts are seeded separately (no capId) and always satisfy the consume check.
-  // capHookProducers[artifact] = [{pointIdx, capId, stepIdx}, ...]
-  const capHookProducers = Object.create(null);
-
-  // Add hook-produced artifacts from all capabilities.
+function validateConsumesGlobal(capMap, quickCellList) {
+  // #6533 (ADR-6178 D5): produces/consumes is checked per pool. The phase pool takes only steps that run in the phase
+  // loop (field absent or listing "phase"), so a ["quick"] producer never satisfies a phase consumer. Each quick host
+  // gets its own pool: the annotated steps at that host's cells, a producer counting for a consumer only when its cell
+  // runs whenever the consumer's does (gated on `always` or on the consumer's own mode). The artifacts the host itself
+  // writes (QUICK_HOST_ARTIFACTS) count by the same rule.
+  const phaseEntries = [];
   for (const [capId, cap] of capMap) {
     if (cap.role !== 'feature') continue;
-    for (let si = 0; si < (cap.steps || []).length; si++) {
-      const step = cap.steps[si];
-      if (!VALID_LOOP_POINTS.has(step.point)) continue;
-      const pointIdx = POINT_ORDER.indexOf(step.point);
-      for (const artifact of (step.produces || [])) {
-        if (typeof artifact !== 'string') continue;
-        if (artifact === '__proto__' || artifact === 'constructor' || artifact === 'prototype') continue;
-        if (producedAtPoint[artifact] === undefined || pointIdx < producedAtPoint[artifact]) {
-          producedAtPoint[artifact] = pointIdx;
-        }
-        if (!capHookProducers[artifact]) capHookProducers[artifact] = [];
-        capHookProducers[artifact].push({ pointIdx, capId, stepIdx: si });
-      }
+    (cap.steps || []).forEach((step, stepIdx) => {
+      if (step && VALID_LOOP_POINTS.has(step.point) && runsInPhase(step)) phaseEntries.push({ capId, stepIdx, step, mode: 'always' });
+    });
+  }
+  const errors = checkConsumesPool(phaseEntries, '', PHASE_HOST_ARTIFACTS);
+  let cells = quickCellList;
+  if (!Array.isArray(cells)) {
+    try {
+      cells = quickCells();
+    } catch {
+      cells = [];
+    }
+  }
+  for (const host of [...new Set(cells.map((c) => c.host))]) {
+    const entries = [];
+    for (const [capId, cap] of capMap) {
+      if (cap.role !== 'feature') continue;
+      (cap.steps || []).forEach((step, stepIdx) => {
+        if (!step || !isAnnotated(step)) return;
+        const cell = cells.find((c) => c.host === host && c.point === step.point && c.kind === 'step');
+        if (cell) entries.push({ capId, stepIdx, step, mode: cell.mode });
+      });
+    }
+    errors.push(...checkConsumesPool(entries, ' in the ' + host + ' host', QUICK_HOST_ARTIFACTS[host] || []));
+  }
+  return errors;
+}
+
+/**
+ * The consumes check over one pool of steps ({ capId, stepIdx, step, mode }).
+ *
+ * @param {Array<object>} entries
+ * @param {string} where  Appended to the location in each message ('' for the phase pool).
+ * @param {ReadonlyArray<{artifact: string, point: string, mode: string}>} hostArtifacts  What the host itself writes.
+ * @returns {string[]}
+ */
+function checkConsumesPool(entries, where, hostArtifacts) {
+  const errors = [];
+
+  // Build a richer per-artifact producer list for the self-consume check.
+  // Each entry: { pointIdx, capId, stepIdx, mode } — identifies which cap+step produced the artifact.
+  // Host artifacts are looked up separately (no capId), so the self-consume check never excludes them.
+  const capHookProducers = Object.create(null);
+
+  // Add hook-produced artifacts from the pool.
+  for (const { capId, stepIdx: si, step, mode } of entries) {
+    const pointIdx = POINT_ORDER.indexOf(step.point);
+    for (const artifact of (step.produces || [])) {
+      if (typeof artifact !== 'string') continue;
+      if (artifact === '__proto__' || artifact === 'constructor' || artifact === 'prototype') continue;
+      if (!capHookProducers[artifact]) capHookProducers[artifact] = [];
+      capHookProducers[artifact].push({ pointIdx, capId, stepIdx: si, mode });
     }
   }
 
@@ -3352,7 +3687,7 @@ function validateConsumesGlobal(capMap) {
         const capIds = [...new Set(group.map((e) => e.capId))].sort().join(', ');
         throw new Error(
           'duplicate-producer invariant violated: artifact "' + artifact + '" is produced by ' +
-          'two or more capability steps at the same Loop Extension Point "' + pointName + '" ' +
+          'two or more capability steps at the same Loop Extension Point "' + pointName + '"' + where + ' ' +
           '(capabilities: ' + capIds + '). ' +
           'Two capability steps producing the same artifact at the same Loop Extension Point ' +
           'makes data-flow resolution ambiguous and is rejected at gen time.',
@@ -3364,57 +3699,54 @@ function validateConsumesGlobal(capMap) {
   // Now check every hook step's consumes.
   // Self-consume rule: a step H cannot satisfy its own consumes[A] from its own produces[A].
   // A is satisfiable for H iff:
-  //   (a) A is a host artifact with pointIdx <= stepPointIdx, OR
-  //   (b) A is produced by a DIFFERENT cap/step at pointIdx <= stepPointIdx.
+  //   (a) A is a host artifact with pointIdx <= stepPointIdx whose mode runs whenever H's does, OR
+  //   (b) A is produced by a DIFFERENT cap/step at pointIdx <= stepPointIdx whose mode runs whenever H's does.
   // "Different" means capId != H.capId OR stepIdx != H.stepIdx.
-  for (const [capId, cap] of capMap) {
-    if (cap.role !== 'feature') continue;
+  for (const { capId, stepIdx: si, step, mode } of entries) {
     const prefix = 'capability "' + capId + '"';
-    for (let si = 0; si < (cap.steps || []).length; si++) {
-      const step = cap.steps[si];
-      if (!VALID_LOOP_POINTS.has(step.point)) continue;
-      const stepPointIdx = POINT_ORDER.indexOf(step.point);
-      for (const artifact of (step.consumes || [])) {
-        if (typeof artifact !== 'string') continue;
+    const stepPointIdx = POINT_ORDER.indexOf(step.point);
+    for (const artifact of (step.consumes || [])) {
+      if (typeof artifact !== 'string') continue;
 
-        // Check host-artifact satisfaction first (never excluded by self-consume).
-        const hostIdx = HOST_ARTIFACT_EARLIEST_POINT_IDX[artifact];
-        const hostSatisfied = hostIdx !== undefined && hostIdx <= stepPointIdx;
-        if (hostSatisfied) continue;  // fast-path: host artifact is available
+      // Check host-artifact satisfaction first (never excluded by self-consume).
+      const written = hostArtifacts.filter((a) => a.artifact === artifact && POINT_ORDER.indexOf(a.point) <= stepPointIdx);
+      const hostSatisfied = written.some((a) => a.mode === 'always' || a.mode === mode);
+      if (hostSatisfied) continue;  // fast-path: host artifact is available
 
-        // Check cap-hook producers, excluding this step itself.
-        const producers = capHookProducers[artifact];
-        if (!producers || producers.length === 0) {
-          // Not a host artifact and never produced by any hook.
-          errors.push(
-            prefix + ' step at point "' + step.point + '" consumes "' + artifact +
-            '" which is never produced by any host artifact or capability hook',
-          );
-          continue;
-        }
-
-        // Find any non-self producer at pointIdx <= stepPointIdx.
-        const otherEarliestIdx = producers.reduce((best, p) => {
-          const isSelf = p.capId === capId && p.stepIdx === si;
-          if (isSelf) return best;
-          return (best === undefined || p.pointIdx < best) ? p.pointIdx : best;
-        }, undefined);
-
-        if (otherEarliestIdx === undefined) {
-          // Only producer is this step itself — self-consume violation.
-          errors.push(
-            prefix + ' step at point "' + step.point + '" consumes "' + artifact +
-            '" which is only produced by this step itself (a step cannot consume its own output)',
-          );
-        } else if (otherEarliestIdx > stepPointIdx) {
-          errors.push(
-            prefix + ' step at point "' + step.point + '" consumes "' + artifact +
-            '" which is only produced after this point (earliest available at POINT_ORDER index ' +
-            otherEarliestIdx + ' = "' + POINT_ORDER[otherEarliestIdx] + '")',
-          );
-        }
-        // else: satisfied by another cap/step at an earlier-or-same point — OK.
+      // Check cap-hook producers, excluding this step itself and producers gated on another mode.
+      const producers = (capHookProducers[artifact] || []).filter((p) => p.mode === 'always' || p.mode === mode);
+      if (producers.length === 0) {
+        // No hook produces it, and the host does not, or only in a mode the step does not depend on.
+        errors.push(
+          prefix + ' step at point "' + step.point + '"' + where + ' consumes "' + artifact +
+          (written.length > 0
+            ? '" which the host writes only in ' + written[0].mode + ' mode, while this step runs without it too'
+            : '" which is never produced by any host artifact or capability hook'),
+        );
+        continue;
       }
+
+      // Find any non-self producer at pointIdx <= stepPointIdx.
+      const otherEarliestIdx = producers.reduce((best, p) => {
+        const isSelf = p.capId === capId && p.stepIdx === si;
+        if (isSelf) return best;
+        return (best === undefined || p.pointIdx < best) ? p.pointIdx : best;
+      }, undefined);
+
+      if (otherEarliestIdx === undefined) {
+        // Only producer is this step itself — self-consume violation.
+        errors.push(
+          prefix + ' step at point "' + step.point + '"' + where + ' consumes "' + artifact +
+          '" which is only produced by this step itself (a step cannot consume its own output)',
+        );
+      } else if (otherEarliestIdx > stepPointIdx) {
+        errors.push(
+          prefix + ' step at point "' + step.point + '"' + where + ' consumes "' + artifact +
+          '" which is only produced after this point (earliest available at POINT_ORDER index ' +
+          otherEarliestIdx + ' = "' + POINT_ORDER[otherEarliestIdx] + '")',
+        );
+      }
+      // else: satisfied by another cap/step at an earlier-or-same point — OK.
     }
   }
 
@@ -3746,10 +4078,28 @@ function computeRequiresClosure(id, capMap) {
 
 // ─── Topological ordering ─────────────────────────────────────────────────────
 
+/**
+ * Whether one render can return both hooks (ADR-6178 D1), so that the order between them matters: the phase loop's,
+ * the annotated quick one, or the one legacy quick-batch site, which hands unannotated and annotated `plan:pre`
+ * contributions to the same planner.
+ */
+function shareAContext(a, b, hookKind) {
+  if (runsInPhase(a) && runsInPhase(b)) return true;
+  if (isAnnotated(a) && isAnnotated(b)) return true;
+  const inQuickBatchPlanner = (hook) => hook.point === 'plan:pre' && hook.into === 'planner' &&
+    (!Object.prototype.hasOwnProperty.call(hook, 'executionContexts') || isAnnotated(hook));
+  return hookKind === 'contributions' && inQuickBatchPlanner(a) && inQuickBatchPlanner(b);
+}
+
+/**
+ * Order the hooks of one point so that a producer precedes its consumers. Only hooks that share a context constrain
+ * each other. The registry holds one list per point, so two hooks listing both contexts whose phase order and quick
+ * order are opposite still have no valid order: that is reported as a cycle.
+ */
 function topoSortHookEntries(entries, hookKey, hookKind) {
   if (entries.length <= 1) return entries;
 
-  // Build adjacency: entry A must come before entry B if B consumes something A produces
+  // Build adjacency: entry A must come before entry B if B consumes something A produces and one render returns both
   const n = entries.length;
   const inDegree = new Array(n).fill(0);
   const adj = Array.from({ length: n }, () => []);
@@ -3757,7 +4107,7 @@ function topoSortHookEntries(entries, hookKey, hookKind) {
   for (let i = 0; i < n; i++) {
     const producesI = new Set(entries[i][hookKey].produces || []);
     for (let j = 0; j < n; j++) {
-      if (i === j) continue;
+      if (i === j || !shareAContext(entries[i][hookKey], entries[j][hookKey], hookKind)) continue;
       const consumesJ = entries[j][hookKey].consumes || [];
       for (const artifact of consumesJ) {
         if (producesI.has(artifact)) {
@@ -4069,11 +4419,19 @@ module.exports = {
   VALID_EVIDENCE_CLASSES,
   VALID_LANE_HANDLERS,
   KNOWN_REVIEWER_FIELDS,
+  KNOWN_PROBE_FIELDS,
+  HTTP_ONLY_INVOKE_FIELDS,
   KNOWN_HOST_BEHAVIORS,
+  DEPRECATED_HOST_BEHAVIORS,
   MAX_REPORTED_UNKNOWN_KEYS,
   MAX_REPORTED_KEY_CHARS,
   validateReviewerBody,
   collectReviewerWarnings,
+  // #6533 (ADR-6178): executionContexts.
+  collectQuickCellWarnings,
+  QUICK_HOST_ARTIFACTS,
+  validateQuickShapes,
+  validateExecutionContexts,
   collectReviewerWarningRecords,
   REVIEWER_WARNING,
   REMOVED_REVIEWER_CLI_FIELD,

@@ -26,6 +26,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const node_crypto_1 = __importDefault(require("node:crypto"));
 // ---------------------------------------------------------------------------
 // Constants
@@ -581,7 +582,7 @@ function fsyncContainingDir(dest) {
 function writeLedger(runtimeDir, ledger) {
     const filePath = node_path_1.default.join(runtimeDir, LEDGER_FILE_NAME);
     const content = JSON.stringify(ledger, null, 2) + '\n';
-    node_fs_1.default.mkdirSync(runtimeDir, { recursive: true });
+    (0, shell_command_projection_cjs_1.platformEnsureDir)(runtimeDir);
     // Unique nonce in the name prevents predictable-path attacks; wx (O_EXCL) prevents
     // a pre-existing symlink from silently redirecting the write.
     const nonce = node_crypto_1.default.randomBytes(4).toString('hex');
@@ -749,6 +750,13 @@ function removeEntry(runtimeDir, capId) {
     return true;
 }
 /**
+ * The stored form of a path of the ledger. An earlier release stored `\` on Windows, and the ledger of
+ * a project goes to other systems, so `\` reads as `/` everywhere (#7875).
+ */
+function slashed(file) {
+    return file.replace(/\\/g, '/');
+}
+/**
  * Check ledger consistency against the filesystem.
  *
  * Read-only — never mutates the ledger or the filesystem. Reports:
@@ -790,13 +798,14 @@ function reconcile(runtimeDir) {
             // Harden against hostile ledger JSON: a non-string member, or one that is
             // absolute or escapes runtimeDir via "..", must not crash reconcile or become
             // an existence oracle for files outside the runtime config dir.
-            if (typeof file !== 'string' || file === '' || node_path_1.default.isAbsolute(file) || file.split(/[/\\]/).includes('..')) {
+            const stored = typeof file === 'string' ? slashed(file) : '';
+            if (stored === '' || node_path_1.default.isAbsolute(stored) || stored.split('/').includes('..')) {
                 // Note: do NOT String(file) — a hostile value like { toString: null } would throw.
                 const shown = typeof file === 'string' ? file : `<${typeof file}>`;
                 result.warnings.push(`Ledger entry "${id}" has an invalid file path; skipped: ${shown}`);
                 continue;
             }
-            const resolved = node_path_1.default.join(runtimeDir, file);
+            const resolved = node_path_1.default.join(runtimeDir, stored);
             if (!node_fs_1.default.existsSync(resolved)) {
                 missing.push(file);
             }
@@ -836,6 +845,7 @@ module.exports = {
     recordInstall,
     removeEntry,
     reconcile,
+    slashed,
     isValidLedgerEntry,
     isUnsafeCapabilityId,
     // Finding 2 (HIGH): the SINGLE shared bounded fd reader — also consumed by capability-lifecycle's

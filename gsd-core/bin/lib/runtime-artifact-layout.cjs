@@ -25,6 +25,7 @@ const node_os_1 = __importDefault(require("node:os"));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const installFsAdapter = require("./install-fs-adapter.cjs");
 const security_cjs_1 = require("./security.cjs");
+const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
 const { installFs, mkInstallTempDir } = installFsAdapter;
 // Reuse the install manifest's existing parser and streamed SHA-256
 // classification instead of deriving a second integrity implementation here.
@@ -51,7 +52,6 @@ const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs")
 // positional `isGlobal` boundary (see its doc comment in install-scope.cts
 // for why the projection is centralized rather than eliminated).
 const install_scope_cjs_1 = require("./install-scope.cjs");
-const runtime_name_policy_cjs_1 = require("./runtime-name-policy.cjs");
 // In .cts (CommonJS output) files, `require` is available as a global.
 const _require = require;
 function requiredRuntimeSurfaceSourceClasses(kinds) {
@@ -194,6 +194,43 @@ function installedManifestIsComplete(runtimeConfigDir, required) {
         return false;
     }
 }
+/**
+ * The error `resolveSourceProvider` throws carries this `code` and a `reason` (#6331).
+ * `MANIFEST_UNREADABLE`: global scope, the installed corpus directories are present and
+ * readable, but gsd-file-manifest.json is missing or not a JSON object, so nothing can vouch
+ * for that corpus. `SOURCE_UNAVAILABLE`: any other case, a missing corpus included.
+ */
+const RUNTIME_SURFACE_SOURCE_UNAVAILABLE = Object.freeze({
+    CODE: 'ERR_RUNTIME_SURFACE_SOURCE_UNAVAILABLE',
+    MANIFEST_UNREADABLE: 'installed_manifest_unreadable',
+    SOURCE_UNAVAILABLE: 'source_unavailable',
+});
+/** The `reason` of a Runtime Surface source-unavailable error, or null for any other value. */
+function runtimeSurfaceSourceUnavailableReason(error) {
+    if (!(error instanceof Error))
+        return null;
+    const tagged = error;
+    if (tagged.code !== RUNTIME_SURFACE_SOURCE_UNAVAILABLE.CODE)
+        return null;
+    return typeof tagged.reason === 'string' ? tagged.reason : null;
+}
+/**
+ * True when the manifest is missing or cannot be read as a JSON object (#6331). A symlink out
+ * of the config dir is not taken for a missing manifest.
+ */
+function installedManifestUnreadable(runtimeConfigDir) {
+    const manifestPath = node_path_1.default.join(runtimeConfigDir, 'gsd-file-manifest.json');
+    let stat;
+    try {
+        stat = installFs().lstatSync(manifestPath);
+    }
+    catch {
+        return true; // absent, or not even reachable: nothing vouches for the corpus
+    }
+    if (stat.isSymbolicLink() && !isPhysicallyConfinedTo(runtimeConfigDir, manifestPath))
+        return false;
+    return installerMigrations.readInstallManifest(runtimeConfigDir).manifestVersion === null;
+}
 function providerHasRequiredClasses(provider, required, routed, runtimeConfigDir) {
     if (provider.kind === 'installed' && runtimeConfigDir) {
         return installedManifestIsComplete(runtimeConfigDir, required);
@@ -292,6 +329,9 @@ function packageProvider(required) {
 function resolveSourceProvider(runtimeConfigDir, requiredClasses, scope = 'global', authority = 'compatible') {
     const required = new Set(requiredClasses);
     let rejectedInstalled = null;
+    // #6331: global scope only — without a readable manifest the installed corpus is unverified,
+    // not missing, when its directories pass the structural check the marker and package pass.
+    let installedUnverified = () => false;
     if (required.size === 0) {
         return { kind: 'package', commandsRoot: '', agentsRoot: '' };
     }
@@ -304,6 +344,8 @@ function resolveSourceProvider(runtimeConfigDir, requiredClasses, scope = 'globa
         if (providerHasRequiredClasses(installed, required, true, runtimeConfigDir))
             return installed;
         rejectedInstalled = installed;
+        installedUnverified = () => installedManifestUnreadable(runtimeConfigDir) &&
+            providerHasRequiredClasses(installed, required, true);
         const marker = markerProvider(runtimeConfigDir);
         if (marker && !providersShareRequiredRoots(marker, installed, required) && providerHasRequiredClasses(marker, required, marker.kind !== 'package')) {
             return marker;
@@ -321,8 +363,13 @@ function resolveSourceProvider(runtimeConfigDir, requiredClasses, scope = 'globa
             return packaged;
         }
     }
-    throw new Error(`Runtime Surface source is unavailable or incomplete for ${[...required].sort().join('+')}; ` +
-        'install or upgrade gsd-core before materializing this surface.');
+    throw Object.assign(new Error(`Runtime Surface source is unavailable or incomplete for ${[...required].sort().join('+')}; ` +
+        'install or upgrade gsd-core before materializing this surface.'), {
+        code: RUNTIME_SURFACE_SOURCE_UNAVAILABLE.CODE,
+        reason: installedUnverified()
+            ? RUNTIME_SURFACE_SOURCE_UNAVAILABLE.MANIFEST_UNREADABLE
+            : RUNTIME_SURFACE_SOURCE_UNAVAILABLE.SOURCE_UNAVAILABLE,
+    });
 }
 function sourceRootFor(context, sourceClass) {
     context.provider ??= resolveSourceProvider(context.runtimeConfigDir, context.required, context.scope, context.authority);
@@ -573,6 +620,17 @@ runtime) {
                 // (content) ignore the extra positional arg. Mirrors skillsKind's scope
                 // threading (#1173).
                 converter = (content) => rawConverter(content, (0, install_scope_cjs_1.isGlobalScope)(scope));
+                if (converterName === 'convertClaudeAgentToAntigravityAgent') {
+                    // #6906: the antigravity agent converter takes the resolved config dir as its
+                    // 3rd positional so converted bodies reference the dir the payload landed in.
+                    const antigravityConverter = rawConverter;
+                    converter = (content) => antigravityConverter(content, (0, install_scope_cjs_1.isGlobalScope)(scope), configDir);
+                }
+                if (converterName === 'convertClaudeAgentToCodexAgent') {
+                    // #6053: a local Codex agent names its own payload, at the prefix of this install.
+                    const codexConverter = rawConverter;
+                    converter = (content, _isGlobal, meta) => codexConverter(content, (0, install_scope_cjs_1.isGlobalScope)(scope), meta);
+                }
                 if (converterName === 'convertClaudeAgentToTraeAgent') {
                     // #5715: the Trae agent converter needs the prefix the path-rewrite step
                     // already emitted, so it can leave it alone.
@@ -596,7 +654,7 @@ function kimiAgentsKind(destSubpath, prefix, configDir, sourceContext) {
             const buildKimiAgentArtifacts = conversionExports['buildKimiAgentArtifacts'];
             // #2995: compose at staging (identity converter) so the readFileSync below
             // sees marker-free content — same single composing stager as agentsKind.
-            const stagedAgents = stageAgentsForRuntimeWithConverter(sourceRootFor(sourceContext, 'agents'), resolved, (content) => content, false, agentCtx);
+            const stagedAgents = stageAgentsForRuntimeWithConverter(sourceRootFor(sourceContext, 'agents'), resolved, (content) => content, false, agentCtx, undefined, true);
             const subagents = [];
             if (installFs().existsSync(stagedAgents)) {
                 for (const entry of installFs().readdirSync(stagedAgents, { withFileTypes: true })) {
@@ -657,9 +715,7 @@ function skillsKind(destSubpath, prefix, converterName, runtime, configDir, nest
             // `runtime` for the claude/kimi/cline converters, so the scope-aware
             // converters (antigravity, copilot) read isGlobal from position 5 to avoid
             // colliding with `runtime` and always taking the global branch.
-            const cmdNames = conversionExports.readGsdCommandNames
-                ? conversionExports.readGsdCommandNames()
-                : [];
+            const cmdNames = conversionExports.readGsdCommandNames();
             // #2870: same judgment as convertedAgentsKind above — `scope` is this
             // function's own parameter (default `'global'`, so it is never
             // undefined here); `isGlobalScope` projects it to the boolean
@@ -675,7 +731,10 @@ function skillsKind(destSubpath, prefix, converterName, runtime, configDir, nest
             // tilde-path prose here would get silently mangled by that later pass;
             // it must run AFTER it instead, once the `@`-include is in its final
             // rewritten shape.
-            const wrappedConverter = (content, skillName) => realConverter(content, skillName, runtime, cmdNames, isGlobal);
+            // #6906: `configDir` is the 6th positional so the antigravity converter can
+            // target the RESOLVED global dir (env override / probe-picked sibling); the
+            // other skill converters take at most five args and ignore it.
+            const wrappedConverter = (content, skillName) => realConverter(runtimeArtifactConversion.rewriteCommandForms(content, runtime, cmdNames), skillName, runtime, cmdNames, isGlobal, configDir);
             return stageSkillsForRuntimeAsSkills(sourceRootFor(sourceContext, 'commands'), resolved, wrappedConverter, prefix, nested, capabilityRegistry);
         },
     };
@@ -696,13 +755,14 @@ function skillsKind(destSubpath, prefix, converterName, runtime, configDir, nest
  * @param converterName name of converter function in Runtime Artifact Conversion exports
  * @param configDir     runtime config dir (for .gsd-source marker resolution)
  */
-function convertedCommandsKind(destSubpath, prefix, converterName, sourceContext) {
+function convertedCommandsKind(destSubpath, prefix, converterName, sourceContext, runtime) {
     return {
         kind: 'commands',
         destSubpath,
         prefix,
         stage: (resolved) => {
-            const converter = _resolveNamedConverter(converterName, 'commands');
+            const realConverter = _resolveNamedConverter(converterName, 'commands');
+            const converter = (content, commandName) => realConverter(runtimeArtifactConversion.rewriteCommandForms(content, runtime), commandName);
             return stageCommandsForRuntimeFlat(sourceRootFor(sourceContext, 'commands'), resolved, converter, prefix);
         },
     };
@@ -712,28 +772,21 @@ function getRegistry() {
 }
 /**
  * Agent filename suffixes an agents kind skips at staging: the entry's own
- * `excludeSuffixes`, plus `.compact.md` when the runtime declares
- * `hostBehaviors.skipCompactAgents` (#4782, #5169: claude never selects a
- * compact variant, since init.cts's persona fallback is gated
- * `runtime !== 'claude'`, and each twin shares its canonical's `name:`).
- * #6887: that skip lived only in the install copy loop (`_copyStaged`), so
- * applySurface, which copies every staged file, wrote the twins back. Excluding
- * here gives the install plan, the standalone agents installer and applySurface
- * one agent set. `undefined` when there is nothing to exclude, so a runtime
- * that declares neither stages exactly what it staged before. A suffix both
- * sources name is listed twice, which the stager's `some` test ignores.
+ * `excludeSuffixes`. Claude and pi declare `[".compact.md"]` (#4782, #5569,
+ * #6973: init.cts's persona fallback is gated `runtime !== 'claude'`, and each
+ * twin shares its canonical's `name:`). #6887: excluding here, not in the
+ * install copy loop, gives the install plan, the standalone agents installer
+ * and applySurface one agent set. `undefined` when there is nothing to exclude.
  */
-function agentExcludeSuffixes(entry, runtime, registry) {
+function agentExcludeSuffixes(entry) {
     const suffixes = [...(entry.excludeSuffixes ?? [])];
-    if ((0, runtime_name_policy_cjs_1.hostBehaviorsFor)(runtime, registry).skipCompactAgents === true)
-        suffixes.push('.compact.md');
     return suffixes.length > 0 ? suffixes : undefined;
 }
 /**
  * Map a single ArtifactKindDescriptor entry to an ArtifactKind using the
  * matching builder function. Mirrors the hand-built calls in the old switch.
  */
-function dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext, registry) {
+function dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext) {
     const { kind, destSubpath, prefix, nesting, converter } = entry;
     const nested = nesting === 'nested';
     let result;
@@ -741,10 +794,10 @@ function dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry,
         case 'commands':
             result = converter == null
                 ? commandsKind(destSubpath, prefix, sourceContext)
-                : convertedCommandsKind(destSubpath, prefix, converter, sourceContext);
+                : convertedCommandsKind(destSubpath, prefix, converter, sourceContext, runtime);
             break;
         case 'agents': {
-            const excludeSuffixes = agentExcludeSuffixes(entry, runtime, registry);
+            const excludeSuffixes = agentExcludeSuffixes(entry);
             result = converter == null
                 ? agentsKind(destSubpath, prefix, configDir, sourceContext, excludeSuffixes)
                 : convertedAgentsKind(destSubpath, prefix, converter, configDir, sourceContext, scope, excludeSuffixes, runtime);
@@ -815,7 +868,7 @@ function resolveRuntimeArtifactLayoutFromRegistry(registry, runtime, configDir, 
         required,
         authority: scope === 'local' ? 'compatible' : 'runtime',
     };
-    const kinds = entries.map((entry) => dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext, registry));
+    const kinds = entries.map((entry) => dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext));
     return { runtime, configDir, scope, kinds };
 }
 function getTriggerRegistry() {
@@ -1002,20 +1055,15 @@ function resolveTriggerSurface(runtime, scopes, opts) {
 // global layout registers nothing) cannot be told to run one (#4567).
 // ---------------------------------------------------------------------------
 /** The cross-agent default for an id GSD cannot know (ADR-5057 §5 Phase 10 amendment). */
-const DEFAULT_NEW_PROJECT_COMMAND = '/gsd-new-project';
+const DEFAULT_NEW_PROJECT_COMMAND = (0, runtime_slash_cjs_1.formatGsdSlash)('new-project', null);
 /**
- * How a host invokes a registered trigger. Presentation only — whether the
- * trigger exists is decided by the registered surface, not by this table. A
- * runtime absent here is invoked as `/<trigger>`.
+ * How a host invokes a registered trigger when it has no typed command at all.
+ * Presentation only — whether the trigger exists is decided by the registered
+ * surface. Every other runtime's form comes from its `commandStyle` through
+ * `formatGsdSlash`.
  */
-// Agent Skills hosts that start a skill with `/skill:<name>` (kimi; pi, #5547 —
-// pi never accepts a bare `/<name>` for a skill).
-const slashSkillInvocation = (trigger) => `/skill:${trigger}`;
 const TRIGGER_INVOCATION = {
-    codex: (trigger) => `$${trigger}`,
     cursor: (trigger) => `${trigger} (mention the skill name)`,
-    kimi: slashSkillInvocation,
-    pi: slashSkillInvocation,
 };
 /**
  * The command a native-extension runtime registers instead of per-workflow
@@ -1049,7 +1097,7 @@ function resolveAdvertisedNewProject(runtime, scope) {
         return { kind: 'unregistered', nativeCommand: nativePluginCommand(runtime) };
     const render = Object.prototype.hasOwnProperty.call(TRIGGER_INVOCATION, runtime)
         ? TRIGGER_INVOCATION[runtime]
-        : (trigger) => `/${trigger}`;
+        : (trigger) => (0, runtime_slash_cjs_1.formatGsdSlash)(trigger, runtime);
     return { kind: 'command', command: render(registered.trigger) };
 }
-module.exports = { resolveRuntimeArtifactLayout, resolveRuntimeArtifactLayoutFromRegistry, findInstallSourceRoot, resolveTriggerSurface, resolveAdvertisedNewProject, isNamespacedByDir, composeCommandFilename };
+module.exports = { resolveRuntimeArtifactLayout, resolveRuntimeArtifactLayoutFromRegistry, findInstallSourceRoot, RUNTIME_SURFACE_SOURCE_UNAVAILABLE, runtimeSurfaceSourceUnavailableReason, resolveTriggerSurface, resolveAdvertisedNewProject, isNamespacedByDir, composeCommandFilename };

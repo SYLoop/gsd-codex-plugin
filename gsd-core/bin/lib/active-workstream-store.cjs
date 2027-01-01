@@ -13,10 +13,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 const node_fs_1 = __importDefault(require("node:fs"));
-const node_os_1 = __importDefault(require("node:os"));
 const node_path_1 = __importDefault(require("node:path"));
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7975: export= module
+const privateTemp = require("./private-temp.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7975: export= module
+const ioModule = require("./io.cjs");
 const project_context_cjs_1 = require("./project-context.cjs");
 const workstream_name_policy_cjs_1 = require("./workstream-name-policy.cjs");
 const WORKSTREAM_SESSION_ENV_KEYS = [
@@ -118,12 +121,75 @@ function getSessionScopedWorkstreamFile(ctx, fixedSessionKey) {
         .update(planningAbs)
         .digest('hex')
         .slice(0, 16);
-    const dirPath = node_path_1.default.join(node_os_1.default.tmpdir(), 'gsd-workstream-sessions', projectId);
-    return {
-        sessionKey,
-        dirPath,
-        filePath: node_path_1.default.join(dirPath, sessionKey),
-    };
+    return { sessionKey, projectId };
+}
+/**
+ * The pointer folder of one project, below the private `gsd-workstream-sessions`
+ * folder. The project folder is held to the same rule. With `create`, a folder
+ * that cannot be used throws; without it the answer is null and nothing is made.
+ */
+function sessionPointerDir(projectId, create) {
+    const base = privateTemp.privateTempDir('gsd-workstream-sessions', { create });
+    if (base === null)
+        return null;
+    const dir = node_path_1.default.join(base, projectId);
+    if (privateTemp.usePrivateDir(dir, { create }))
+        return dir;
+    if (create)
+        throw new Error(privateTemp.unusableFolderMessage([dir]));
+    return null;
+}
+function notAPointerMessage(filePath) {
+    return `GSD cannot use ${filePath}: a session pointer must be a regular file of the current user. ` +
+        'Remove what is there.';
+}
+/** The pointer file of one session, its folder made ready. Throws when the pointer cannot be written. */
+function writableSessionPointer({ sessionKey, projectId }) {
+    const filePath = node_path_1.default.join(sessionPointerDir(projectId, true), sessionKey);
+    if (privateTemp.ownFileState(filePath) === 'other')
+        throw new Error(notAPointerMessage(filePath));
+    return filePath;
+}
+/**
+ * The pointer file to read, or null when the session has no pointer. A pointer
+ * that is there and is refused ends the command: it is never taken as absent,
+ * so the shared marker does not stand in for it. Makes nothing.
+ */
+function readableSessionPointer({ sessionKey, projectId }) {
+    const dirPath = sessionPointerDir(projectId, false);
+    if (dirPath !== null) {
+        const filePath = node_path_1.default.join(dirPath, sessionKey);
+        const state = privateTemp.ownFileState(filePath);
+        if (state === 'own')
+            return filePath;
+        if (state === 'other')
+            ioModule.error(notAPointerMessage(filePath));
+    }
+    const refusal = privateTemp.ownFileRefusal('gsd-workstream-sessions', projectId, sessionKey);
+    if (refusal !== null)
+        ioModule.error(refusal);
+    return null;
+}
+/** Why the session pointer cannot be written, or null. With no session key there is no session pointer. */
+function sessionPointerProblem(ctx) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'sessionPointerProblem');
+    const scoped = getSessionScopedWorkstreamFile(ctx);
+    if (!scoped)
+        return null;
+    try {
+        writableSessionPointer(scoped);
+        return null;
+    }
+    catch (err) {
+        return err.message;
+    }
+}
+/** End the command when the session pointer cannot be written: call it before the first write of a command. */
+function assertSessionPointerWritable(ctx) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'assertSessionPointerWritable');
+    const problem = sessionPointerProblem(ctx);
+    if (problem !== null)
+        ioModule.error(problem);
 }
 function createSharedPointerAdapter(ctx) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'createSharedPointerAdapter');
@@ -149,27 +215,44 @@ function createSessionScopedPointerAdapter(ctx, fixedSessionKey) {
     const scoped = getSessionScopedWorkstreamFile(ctx, fixedSessionKey);
     if (!scoped)
         return null;
+    const { sessionKey, projectId } = scoped;
     return {
         read() {
-            const raw = (0, shell_command_projection_cjs_1.platformReadSync)(scoped.filePath);
+            const filePath = readableSessionPointer(scoped);
+            if (filePath === null)
+                return null;
+            const raw = (0, shell_command_projection_cjs_1.platformReadSync)(filePath);
             return raw ? raw.trim() || null : null;
         },
         write(name) {
-            (0, shell_command_projection_cjs_1.platformEnsureDir)(scoped.dirPath);
-            (0, shell_command_projection_cjs_1.platformWriteSync)(scoped.filePath, name + '\n');
+            let filePath = '';
+            try {
+                filePath = writableSessionPointer(scoped);
+            }
+            catch (err) {
+                ioModule.error(err.message);
+            }
+            (0, shell_command_projection_cjs_1.platformWriteSync)(filePath, name + '\n');
         },
         clear() {
+            // A refused pointer ends the command here, with nothing removed.
+            readableSessionPointer(scoped);
             try {
-                node_fs_1.default.unlinkSync(scoped.filePath);
-            }
-            catch { }
-            try {
-                const remaining = node_fs_1.default.readdirSync(scoped.dirPath);
+                const dirPath = sessionPointerDir(projectId, false);
+                if (dirPath === null)
+                    return;
+                try {
+                    node_fs_1.default.unlinkSync(node_path_1.default.join(dirPath, sessionKey));
+                }
+                catch { }
+                const remaining = node_fs_1.default.readdirSync(dirPath);
                 if (remaining.length === 0) {
-                    node_fs_1.default.rmdirSync(scoped.dirPath);
+                    node_fs_1.default.rmdirSync(dirPath);
                 }
             }
             catch { }
+            // A refused pointer in the other folder is still there: the session is not cleared.
+            readableSessionPointer(scoped);
         },
     };
 }
@@ -218,8 +301,10 @@ function pickActiveWorkstreamAdapter(ctx, opts = {}) {
  * returned — resolveFromChain() self-heals only chain[0], never a fallback,
  * so one session's read can never delete another scope's marker. Fallbacks
  * are consulted ONLY when chain[0].read() comes back absent/empty; a session
- * with its own (even stale/invalid) pointer never falls through — that is
- * the isolation guarantee and it must not be weakened by inheritance.
+ * with its own (even stale/invalid) pointer never falls through, and a
+ * session pointer that is there and is refused ends the read with an error
+ * (#7975) — that is the isolation guarantee and it must not be weakened by
+ * inheritance.
  */
 function pickActiveWorkstreamAdapterChain(ctx, opts = {}) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'pickActiveWorkstreamAdapterChain');
@@ -377,7 +462,9 @@ function clearActiveWorkstream(ctx, opts = {}) {
     adapter.clear();
 }
 function parseCliWorkstream(args) {
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #6090: the global --ws, which main() takes before dispatch
     const wsEqArg = args.find((arg) => arg.startsWith('--ws='));
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #6090: the global --ws, which main() takes before dispatch
     const wsIdx = args.indexOf('--ws');
     if (wsEqArg) {
         const value = wsEqArg.slice('--ws='.length).trim();
@@ -467,6 +554,8 @@ module.exports = {
     peekActiveWorkstream,
     diagnoseUnresolvedActiveWorkstream,
     setActiveWorkstream,
+    sessionPointerProblem,
+    assertSessionPointerWritable,
     clearActiveWorkstream,
     parseCliWorkstream,
     resolveActiveWorkstream,

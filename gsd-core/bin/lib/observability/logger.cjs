@@ -30,10 +30,11 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("../shell-command-projection.cjs");
 const redaction_cjs_1 = require("./redaction.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningWorkspace = require("../planning-workspace.cjs");
-const { readScopedConfigValue } = planningWorkspace;
+const git_info_exclude_cjs_1 = require("../git-info-exclude.cjs");
 const AUDIT_FILE_NAME = '.gsd-trace.jsonl';
 const PLANNING_DIR = '.planning';
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -88,8 +89,31 @@ function _toStderrRecord(event) {
     return Object.assign({}, eventWithoutResult, { kind }, typedPayload);
 }
 /**
+ * Why the record must not hold its arguments, or null when it can. git decides, not
+ * the result of `excludeFromGit`: a `.gitignore` rule such as `!.planning/**` ranks
+ * above `info/exclude`, and a tracked file is never ignored.
+ */
+function _argsRefusal(planningDir) {
+    const state = (0, git_info_exclude_cjs_1.gitIgnoreState)(planningDir, AUDIT_FILE_NAME);
+    if (state === 'ignored')
+        return null;
+    if (state === 'not-ignored')
+        return 'git does not ignore the audit file (a .gitignore rule or a tracked copy)';
+    // No answer: outside a repository there is nothing to commit.
+    return (0, git_info_exclude_cjs_1.isInRepository)(planningDir) ? 'git could not say whether it ignores the audit file' : null;
+}
+function _warn(message) {
+    process.stderr.write(_safeStringify({ level: 'warn', source: 'DispatchLogger', message }) + '\n');
+}
+/**
  * Append one JSON line to the audit file.
  * Creates .planning/ directory if it does not exist.
+ *
+ * #7891: the trail is per-machine state that can hold typed words. Each record puts it
+ * into git's `info/exclude` first, so a trail older than `git init` is excluded too.
+ * A record loses its arguments when git would pick the trail up (`_argsRefusal`).
+ * A trail that is a symbolic link is refused: the append would write to its target.
+ * Any other trail that is not a regular file is refused too: a FIFO makes the append wait.
  *
  * Uses synchronous fs API (crash-safe for v1 — dispatch is synchronous).
  */
@@ -97,10 +121,28 @@ function _appendAuditLine(cwd, event) {
     const planningDir = node_path_1.default.join(cwd, PLANNING_DIR);
     // Ensure the directory exists
     if (!node_fs_1.default.existsSync(planningDir)) {
-        node_fs_1.default.mkdirSync(planningDir, { recursive: true });
+        (0, shell_command_projection_cjs_1.platformEnsureDir)(planningDir);
     }
     const auditPath = node_path_1.default.join(planningDir, AUDIT_FILE_NAME);
-    node_fs_1.default.appendFileSync(auditPath, _safeStringify(event) + '\n', 'utf8');
+    const existing = node_fs_1.default.lstatSync(auditPath, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink()) {
+        throw new Error('audit file is a symbolic link');
+    }
+    if (existing && !existing.isFile()) {
+        throw new Error('audit file is not a regular file');
+    }
+    // Best-effort: the result does not matter to the command.
+    (0, git_info_exclude_cjs_1.excludeFromGit)(planningDir, AUDIT_FILE_NAME);
+    let record = event;
+    const { args, ...withoutArgs } = event;
+    if (Array.isArray(args) && args.length > 0) {
+        const refusal = _argsRefusal(planningDir);
+        if (refusal !== null) {
+            record = withoutArgs;
+            _warn(`audit record written without args, but other fields can quote a typed word: ${refusal}`);
+        }
+    }
+    (0, shell_command_projection_cjs_1.platformAppendSync)(auditPath, _safeStringify(record) + '\n');
 }
 /**
  * Create a no-op logger. All events are silently dropped.
@@ -175,7 +217,7 @@ function createDefaultLogger({ cwd = process.cwd(), config } = {}) {
  * CONFIG_PARSE_FAILED); otherwise the GSD_AUDIT env var alone decides.
  */
 function _readAuditConfig(cwd) {
-    const { present, value } = readScopedConfigValue(cwd, ['audit', 'enabled']);
+    const { present, value } = planningWorkspace.readScopedConfigValueFrom(cwd, ['audit', 'enabled']);
     return { audit: { enabled: present && value === true } };
 }
 /**
@@ -186,10 +228,11 @@ function _readAuditConfig(cwd) {
  * its no-op fallback and the default dispatch output — including the
  * --json-errors envelope — stays byte-for-byte unchanged (#2620).
  *
- * `cwd` defaults exactly as createDefaultLogger's does, so the config that
- * decides and the directory that receives the trail are always the same.
+ * `cwd` is the project folder of the command (#7891). It has no default, so the
+ * config that decides and the directory that receives the trail are the
+ * project's, never the folder the process started in.
  */
-function resolveDispatchLogger(cwd = process.cwd()) {
+function resolveDispatchLogger(cwd) {
     const config = _readAuditConfig(cwd);
     return _isAuditEnabled(config) ? createDefaultLogger({ cwd, config }) : undefined;
 }

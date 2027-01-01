@@ -15,10 +15,12 @@
  * file I/O, and the disk-scan wrap it.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.StatePlansNoLineError = exports.STATE_MD_SECTIONS = exports.FRONTMATTER_BODY_SOURCE = exports.FIELD_CLASSIFICATION = void 0;
+exports.PHASE_ACTIVITY = exports.StatePlansNoLineError = exports.STATE_TRANSITION_POINTER_WRITES = exports.STATE_MD_SECTIONS = exports.STATE_POINTER_TARGETS = exports.FRONTMATTER_BODY_SOURCE = exports.FIELD_CLASSIFICATION = void 0;
 exports.formatProgressMachineSegment = formatProgressMachineSegment;
+exports.stateProgressLineAt = stateProgressLineAt;
 exports.stateReplaceProgressPercent = stateReplaceProgressPercent;
 exports.beginFrontmatterReassembly = beginFrontmatterReassembly;
+exports.sessionLabelsForBodyField = sessionLabelsForBodyField;
 exports.isSessionScopedBodyField = isSessionScopedBodyField;
 exports.getFrontmatterBodySource = getFrontmatterBodySource;
 exports.frontmatterKeyForBodyField = frontmatterKeyForBodyField;
@@ -26,22 +28,39 @@ exports.getFieldClassification = getFieldClassification;
 exports.getPreserveWhenUnchangedFields = getPreserveWhenUnchangedFields;
 exports.openStateTransaction = openStateTransaction;
 exports.rebuildStateTransaction = rebuildStateTransaction;
+exports.stateSubjectLabel = stateSubjectLabel;
 exports.createStateWriteIntent = createStateWriteIntent;
 exports.applyPreserveWhenUnchanged = applyPreserveWhenUnchanged;
+exports.keepStoredPercentOnUnchangedCounters = keepStoredPercentOnUnchangedCounters;
 exports.applyStatePreservation = applyStatePreservation;
+exports.stateTransitionPointer = stateTransitionPointer;
 exports.transitionCore = transitionCore;
+exports.locateCurrentPosition = locateCurrentPosition;
+exports.statePhaseId = statePhaseId;
+exports.sameStatePhase = sameStatePhase;
+exports.unpaddedPhaseId = unpaddedPhaseId;
+exports.statePointerPhases = statePointerPhases;
+exports.stateTakesPhaseId = stateTakesPhaseId;
+exports.numberedIdAsWritten = numberedIdAsWritten;
+exports.hasExecutingMarker = hasExecutingMarker;
 exports.sliceCurrentPositionSection = sliceCurrentPositionSection;
 exports.readPlanPosition = readPlanPosition;
 exports.readRecordedPlanTotal = readRecordedPlanTotal;
 exports.isStatePastPhase = isStatePastPhase;
+exports.stateReplacedFieldValue = stateReplacedFieldValue;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const frontmatter = require("./frontmatter.cjs");
 const state_document_cjs_1 = require("./state-document.cjs");
 const state_document_cjs_2 = require("./state-document.cjs");
+const state_document_cjs_3 = require("./state-document.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7459: roadmap-parser.cjs is an export= CommonJS module
+const roadmapParserMod = require("./roadmap-parser.cjs");
+const { looksLikeMilestoneName } = roadmapParserMod;
 const markdown_sectionizer_cjs_1 = require("./markdown-sectionizer.cjs");
 const phase_lifecycle_cjs_1 = require("./phase-lifecycle.cjs");
 const roadmap_progress_cjs_1 = require("./roadmap-progress.cjs");
 const pattern_cjs_1 = require("./pattern.cjs");
+const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-id.cjs is an export= CommonJS module
 const phaseIdMod = require("./phase-id.cjs");
 const { comparePhaseNum, parsePhaseFromProse } = phaseIdMod;
@@ -53,7 +72,7 @@ const planningScopeMod = require("./planning-scope.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const stateMdSchemaMod = require("./state-md-schema.cjs");
 const { STATE_FIELD_SCHEMA } = stateMdSchemaMod;
-const { extractFrontmatter, reconstructFrontmatter, stripFrontmatter, FRONTMATTER_UNPARSEABLE } = frontmatter;
+const { extractFrontmatter, reconstructFrontmatter, stripFrontmatter, FRONTMATTER_UNPARSEABLE, propagateCommentChannel, spliceFrontmatter, frontmatterBlock, isFrontmatterWriteRefusal } = frontmatter;
 function formatProgressMachineSegment(percent) {
     // ADR-3180 Decision 7: rounding and the 100 ceiling belong to the
     // completion-ratio kernel. The floor is added here because this helper is
@@ -65,6 +84,19 @@ function formatProgressMachineSegment(percent) {
     // cannot recur here as a seventh inline copy of the rounding.
     const clamped = Math.max(0, (0, phase_lifecycle_cjs_1.clampPercentFromFraction)(percent / 100));
     return `[${(0, phase_lifecycle_cjs_1.renderProgressBar)(clamped, 10)}] ${clamped}%`;
+}
+/** The pattern of the line `stateReplaceProgressPercent` redraws in `body`, or null. */
+function progressLinePattern(body) {
+    const boldProgressPattern = /^([ \t]*\*\*Progress:\*\*[ \t]*)([^\r\n]*)$/im;
+    const plainProgressPattern = /^(Progress:[ \t]*)([^\r\n]*)/im;
+    if (boldProgressPattern.test(body))
+        return boldProgressPattern;
+    return plainProgressPattern.test(body) ? plainProgressPattern : null;
+}
+/** An offset on the line `stateReplaceProgressPercent` redraws in `body`, or null. */
+function stateProgressLineAt(body) {
+    const pattern = progressLinePattern(body);
+    return pattern ? pattern.exec(body)?.index ?? null : null;
 }
 // Consumers (a future STATE.md writer that bypasses all three reintroduces the
 // #4213 divergence class): `cmdStateUpdateProgress` and `syncCore`'s progress
@@ -97,18 +129,15 @@ function stateReplaceProgressPercent(content, percent) {
     // same-line confinement hazard). `$` is explicit-and-inert (`[^\r\n]*`
     // never crosses line terminators) and documents that the match ends at
     // end-of-line.
-    const boldProgressPattern = /^([ \t]*\*\*Progress:\*\*[ \t]*)([^\r\n]*)$/im;
-    const plainProgressPattern = /^(Progress:[ \t]*)([^\r\n]*)/im;
-    const pattern = boldProgressPattern.test(body)
-        ? boldProgressPattern
-        : plainProgressPattern.test(body)
-            ? plainProgressPattern
-            : null;
+    const pattern = progressLinePattern(body);
     if (!pattern)
         return null;
-    const machineSegment = /(?:\[[^\]\r\n]*\][ \t]*)?\d{1,3}%/;
+    // #7455: the whole number goes, sign, range and decimals included (`70-80%`, `80.[bar] 81%`).
     const progress = formatProgressMachineSegment(percent);
-    const updatedBody = body.replace(pattern, (_match, prefix, value) => (`${prefix}${machineSegment.test(value) ? value.replace(machineSegment, progress) : progress}`));
+    const updatedBody = body.replace(pattern, (_match, prefix, value) => {
+        const found = (0, state_document_cjs_2.findProgressPercent)(value);
+        return `${prefix}${found ? `${value.slice(0, found.start)}${progress}${value.slice(found.end)}` : progress}`;
+    });
     return content.slice(0, content.length - body.length) + updatedBody;
 }
 /**
@@ -383,7 +412,7 @@ function createStateTransaction(kind, init, ctorName) {
             `Per ADR-3473 §8.6 / Decision 2, an ABSENT snapshot is a construction failure — this is NOT ` +
             'the same as a legal EMPTY snapshot ({}), which every executor accepts and simply finds ' +
             'nothing to restore from (extractFrontmatter returns {} for a document with no parseable ' +
-            'frontmatter, and /gsd-health --repair depends on that staying legal). Pass {} explicitly ' +
+            `frontmatter, and ${(0, runtime_slash_cjs_1.runtimeCommand)(process.cwd(), 'health --repair')} depends on that staying legal). Pass {} explicitly ` +
             'when the document truly has none; do not tolerate null/undefined here.');
         err.code = 'STATE_TRANSACTION_SNAPSHOT_REQUIRED';
         err.constructorName = ctorName;
@@ -396,6 +425,10 @@ function createStateTransaction(kind, init, ctorName) {
         deriveProgressKeys: init.deriveProgressKeys === true,
         bodyDeltas: init.bodyDeltas,
         explicitProgressField: init.explicitProgressField === true,
+        namedPercent: init.namedPercent,
+        openPhases: init.openPhases,
+        explicitPercentRefresh: init.explicitPercentRefresh === true,
+        percentWithheld: init.percentWithheld === true,
     });
 }
 /**
@@ -423,6 +456,55 @@ function openStateTransaction(init) {
  */
 function rebuildStateTransaction(init) {
     return createStateTransaction('rebuild', init, 'rebuildStateTransaction');
+}
+/** The fields and section that make up the global "current phase" pointer. */
+exports.STATE_POINTER_TARGETS = Object.freeze([
+    'Current Position',
+    'Phase',
+    'Current Phase',
+    'Current Phase Name',
+    'Current Plan',
+    'current_phase',
+    'current_phase_name',
+    'current_plan',
+]);
+/** The one place that makes a subject's label. Null: a milestone without a version has none. */
+function stateSubjectLabel(subject) {
+    return subject.kind === 'phase' ? `Phase ${subject.ref}` : subject.ref;
+}
+function stateWriteIntentError(code, message) {
+    const err = new Error(`createStateWriteIntent: ${message} (ADR-4629 §8.6).`);
+    err.code = code;
+    return err;
+}
+/** Validate the subject and pointer move against the transaction kind; return the frozen parts to carry. */
+function stateWriteSubjectParts(kind, init) {
+    const subject = init.subject;
+    const pointerMove = init.pointerMove;
+    if (kind === 'rebuild') {
+        if (subject !== undefined) {
+            throw stateWriteIntentError('STATE_WRITE_INTENT_SUBJECT_INVALID', 'a rebuild intent takes no subject');
+        }
+        if (pointerMove !== undefined) {
+            throw stateWriteIntentError('STATE_WRITE_INTENT_POINTER_MOVE_INVALID', 'a rebuild intent takes no pointerMove');
+        }
+        return {};
+    }
+    if (subject === undefined || subject === null) {
+        throw stateWriteIntentError('STATE_WRITE_INTENT_SUBJECT_REQUIRED', 'an open intent names its subject');
+    }
+    const { kind: subjectKind, ref } = subject;
+    const named = typeof ref === 'string' && ref.trim().length > 0;
+    if (!((subjectKind === 'phase' && named) || (subjectKind === 'milestone' && (named || ref === null)))) {
+        throw stateWriteIntentError('STATE_WRITE_INTENT_SUBJECT_INVALID', `invalid subject ${JSON.stringify(subject)}; expected { kind: 'phase', ref } or { kind: 'milestone', ref }`);
+    }
+    if (pointerMove !== undefined && ((pointerMove !== 'enter' && pointerMove !== 'leave') || subjectKind !== 'phase')) {
+        throw stateWriteIntentError('STATE_WRITE_INTENT_POINTER_MOVE_INVALID', `pointerMove ${JSON.stringify(pointerMove)} is not allowed; only 'enter' or 'leave' with a phase subject`);
+    }
+    return {
+        subject: Object.freeze({ kind: subjectKind, ref }),
+        ...(pointerMove !== undefined ? { pointerMove } : {}),
+    };
 }
 /**
  * Extend an existing StateTransaction into a StateWriteIntent. The base
@@ -459,12 +541,24 @@ function createStateWriteIntent(transaction, init = {}) {
     // C2 (ADR-4629 §8.2): an unknown `target` is a construction error, never a
     // silent fall-back to field semantics (a JS caller passing `'sections'`).
     for (const a of init.assertions ?? []) {
-        if (a.target !== undefined && a.target !== 'field' && a.target !== 'section') {
+        if (a.target !== undefined && a.target !== 'field' && a.target !== 'section' && a.target !== 'frontmatter') {
             const err = new Error(`createStateWriteIntent: assertion ${JSON.stringify(a.field)} has unknown target ` +
-                `${JSON.stringify(a.target)}; expected 'field' or 'section' (ADR-4629 §8.2).`);
+                `${JSON.stringify(a.target)}; expected 'field', 'section' or 'frontmatter' (ADR-4629 §8.2).`);
             err.code = 'STATE_WRITE_INTENT_TARGET_INVALID';
             throw err;
         }
+        if (a.section !== undefined && (a.target !== 'section' || !(0, state_document_cjs_3.isStateSectionTarget)(a.section))) {
+            throw stateWriteIntentError('STATE_WRITE_INTENT_SECTION_INVALID', `assertion ${JSON.stringify(a.field)} has an invalid section target ${JSON.stringify(a.section)}`);
+        }
+        if (a.prior !== undefined && a.prior !== 'none') {
+            throw stateWriteIntentError('STATE_WRITE_INTENT_PRIOR_INVALID', `assertion ${JSON.stringify(a.field)} has unknown prior ${JSON.stringify(a.prior)}; expected 'none'`);
+        }
+    }
+    if (init.syncRefresh !== undefined && init.syncRefresh !== 'expected') {
+        throw stateWriteIntentError('STATE_WRITE_INTENT_SYNC_REFRESH_INVALID', `unknown syncRefresh ${JSON.stringify(init.syncRefresh)}; expected 'expected'`);
+    }
+    if (init.expected !== undefined && init.expected !== 'transition') {
+        throw stateWriteIntentError('STATE_WRITE_INTENT_EXPECTED_INVALID', `unknown expected ${JSON.stringify(init.expected)}; expected 'transition'`);
     }
     // C2 (ADR-4629 §8.2): `target` / `value` are copied only when the caller set
     // them, so a C1-shaped assertion stays exactly `{ field, requirement }`.
@@ -473,11 +567,17 @@ function createStateWriteIntent(transaction, init = {}) {
         requirement: a.requirement,
         ...(a.target !== undefined ? { target: a.target } : {}),
         ...(a.value !== undefined ? { value: a.value } : {}),
+        ...(a.labelled !== undefined ? { labelled: a.labelled } : {}),
+        ...(a.section !== undefined ? { section: Object.freeze({ ...a.section }) } : {}),
+        ...(a.prior !== undefined ? { prior: a.prior } : {}),
     })));
     return Object.freeze({
         ...transaction,
         assertions,
         scope: init.scope ?? 'narrow',
+        ...(init.syncRefresh !== undefined ? { syncRefresh: init.syncRefresh } : {}),
+        ...(init.expected !== undefined ? { expected: init.expected } : {}),
+        ...stateWriteSubjectParts(transaction.kind, init),
     });
 }
 /**
@@ -612,6 +712,16 @@ function preservedValuesEqual(a, b) {
     return a === b;
 }
 /**
+ * #7455: on a write that names a progress field, a stored completed counter above the total the
+ * derivation just measured counts another scope, so the derived one is taken. It needs the derived
+ * count and a total above 0. Any other write keeps the stored counter, which then gives the percent
+ * no credit (`recomputeMergedProgressPercent`).
+ */
+function exceedsMeasuredTotal(key, stored, derived) {
+    const total = (0, state_document_cjs_2.toFiniteNumber)(derived[key === 'completed_plans' ? 'total_plans' : 'total_phases']);
+    return total !== null && total > 0 && (0, state_document_cjs_2.toFiniteNumber)(derived[key]) !== null && ((0, state_document_cjs_2.toFiniteNumber)(stored) ?? 0) > total;
+}
+/**
  * #4129: the resync-arm progress merge. A resyncing write whose scan MEASURED
  * something no longer wholesale-replaces the curated block — the declared
  * `progress-ratchet` mergeStrategy ("completed_plans/completed_phases only ever
@@ -630,15 +740,16 @@ function preservedValuesEqual(a, b) {
  *   (`computeProgressPercent`), because either side's stored percent was
  *   computed against that side's counters and the merged block may mix them
  *   (curated completed, derived totals). Recomputation runs ONLY when the
- *   derived block itself carried a percent — an upstream withhold
- *   (#1761 milestone-unbounded, #3217 scope) nulled percent deliberately and
- *   this merge must not resurrect it.
+ *   derived block itself carried a percent. When it carried none (an upstream
+ *   withhold, #1761 milestone-unbounded, #3217 scope) no percent is computed;
+ *   the stored one stays only while all four counters are unchanged
+ *   (`keepStoredPercentOnUnchangedCounters`, #7266).
  *
  * Frontmatter scalars arrive as STRINGS ("2", not 2), so every comparison
  * coerces through `toFiniteNumber` — never a `typeof === 'number'` test
  * (scanMeasuredSomething's own convention).
  */
-function mergeResyncProgressRatchet(curatedRecord, derivedRecord) {
+function mergeResyncProgressRatchet(curatedRecord, derivedRecord, openPhases, namesProgressField) {
     const merged = { ...derivedRecord };
     for (const [key, value] of Object.entries(curatedRecord)) {
         if (key === 'total_plans' || key === 'total_phases' || key === 'percent')
@@ -647,7 +758,7 @@ function mergeResyncProgressRatchet(curatedRecord, derivedRecord) {
             const derivedNum = (0, state_document_cjs_2.toFiniteNumber)(derivedRecord[key]) ?? -Infinity;
             const curatedNum = (0, state_document_cjs_2.toFiniteNumber)(value) ?? -Infinity;
             // Ratchet up only (strictly greater, #2969); else keep curated.
-            if (derivedNum > curatedNum)
+            if (derivedNum > curatedNum || (namesProgressField && exceedsMeasuredTotal(key, value, derivedRecord)))
                 continue;
             // Numerically EQUAL keeps the derived value VERBATIM. The two sides
             // arrive in different scalar shapes (the re-parsed derived block
@@ -665,22 +776,65 @@ function mergeResyncProgressRatchet(curatedRecord, derivedRecord) {
             merged[key] = value;
         }
     }
-    recomputeMergedProgressPercent(merged, derivedRecord);
+    recomputeMergedProgressPercent(merged, derivedRecord, curatedRecord, openPhases);
     return merged;
+}
+/** True when a frontmatter scalar carries no value. `Number()` reads both `null` and `''` as 0. */
+function isAbsentScalar(value) {
+    if (typeof value !== 'string')
+        return value === undefined || value === null;
+    return value.trim() === '' || frontmatter.isYamlNullScalar(value);
+}
+function isNumericScalar(value) {
+    return !isAbsentScalar(value) && (0, state_document_cjs_2.toFiniteNumber)(value) !== null;
+}
+/**
+ * #7266 (maintainer decision 2026-12-22): a derivation that withheld the percent (an incomplete
+ * scope) says nothing about it, so `block` keeps the stored percent, as spelled, while all four
+ * counters are numerically equal in `block` and `stored` (absent on both sides counts as equal).
+ * In every other case `block` is left as it is. Never computes a percent. Returns true when it kept
+ * one. The caller decides whether the percent is missing because it was withheld.
+ */
+function keepStoredPercentOnUnchangedCounters(block, stored) {
+    if (isNumericScalar(block.percent) || !isNumericScalar(stored.percent))
+        return false;
+    const unchanged = ['total_phases', 'completed_phases', 'total_plans', 'completed_plans'].every((key) => (isAbsentScalar(block[key]) || isAbsentScalar(stored[key])
+        ? isAbsentScalar(block[key]) && isAbsentScalar(stored[key])
+        : isNumericScalar(block[key]) && (0, state_document_cjs_2.toFiniteNumber)(block[key]) === (0, state_document_cjs_2.toFiniteNumber)(stored[key])));
+    if (unchanged)
+        block.percent = stored.percent;
+    return unchanged;
+}
+/** #7266: the preservation arms keep a stored percent only when the derivation withheld it. */
+function keepWithheldPercent(ctx, block, stored) {
+    if (!ctx.percentWithheld || !keepStoredPercentOnUnchangedCounters(block, stored))
+        return false;
+    ctx.percentKept = true;
+    return true;
 }
 /**
  * Make `merged.percent` the progress computation over the counters `merged` actually carries (#5619,
  * #4129). Only when the derived side measured a percent: a derivation that withheld one (an incomplete
- * scope, #1761/#3217) stays withheld, never invented. Same verbatim rule as the counters: assign only
- * when the recomputed value numerically differs, so a string-spelled derived percent ("67") is not
- * churned into a number-spelled 67 (phantom-divergence noise, not a change).
+ * scope, #1761/#3217) gets none computed (see `keepStoredPercentOnUnchangedCounters`). Same
+ * verbatim rule as the counters: assign only when the recomputed value numerically differs, so a
+ * string-spelled derived percent ("67") is not churned into a number-spelled 67
+ * (phantom-divergence noise, not a change).
+ * Counters with no data to compose from leave the stored percent: the derived one is then only the
+ * body's `Progress` line (#7455).
  */
-function recomputeMergedProgressPercent(merged, derivedRecord) {
+function recomputeMergedProgressPercent(merged, derivedRecord, curatedRecord, openPhases) {
     if ((0, state_document_cjs_2.toFiniteNumber)(derivedRecord.percent) === null)
         return;
-    const recomputed = (0, state_document_cjs_2.computeProgressPercent)((0, state_document_cjs_2.toFiniteNumber)(merged.completed_plans), (0, state_document_cjs_2.toFiniteNumber)(merged.total_plans), (0, state_document_cjs_2.toFiniteNumber)(merged.completed_phases), (0, state_document_cjs_2.toFiniteNumber)(merged.total_phases), planningScopeMod.SCOPE.COMPLETE);
-    if (recomputed !== null && recomputed !== (0, state_document_cjs_2.toFiniteNumber)(merged.percent)) {
-        merged.percent = recomputed;
+    // #7455: a kept counter above the total a scan measured gives no credit; the derived one composes.
+    const credited = (key, totalKey) => {
+        const count = (0, state_document_cjs_2.toFiniteNumber)(merged[key]);
+        const derived = (0, state_document_cjs_2.toFiniteNumber)(derivedRecord[key]);
+        const total = (0, state_document_cjs_2.toFiniteNumber)(merged[totalKey]);
+        return openPhases !== undefined && derived !== null && total !== null && count !== null && count > total ? derived : count;
+    };
+    const percent = (0, state_document_cjs_2.computeProgressPercent)(credited('completed_plans', 'total_plans'), (0, state_document_cjs_2.toFiniteNumber)(merged.total_plans), credited('completed_phases', 'total_phases'), (0, state_document_cjs_2.toFiniteNumber)(merged.total_phases), planningScopeMod.SCOPE.COMPLETE, openPhases) ?? curatedRecord.percent;
+    if (percent !== undefined && (0, state_document_cjs_2.toFiniteNumber)(percent) !== (0, state_document_cjs_2.toFiniteNumber)(merged.percent)) {
+        merged.percent = percent;
     }
 }
 /**
@@ -692,24 +846,58 @@ function recomputeMergedProgressPercent(merged, derivedRecord) {
  * inline" no-op-write / aliasing bugs.
  */
 function applyPreserveAlways(field, cls, ctx) {
+    restoreCuratedProgress(field, cls, ctx);
+    // #7455: a stored percent that is no number (`abc`) is not kept.
+    const restored = ctx.postFm[field];
+    if (restored?.percent !== undefined && !isNumericScalar(restored.percent)) {
+        const block = { ...restored };
+        delete block.percent;
+        ctx.postFm[field] = block;
+        ctx.mutated = true;
+    }
+    // #7455: a stored percent this falls back to is held to 0..100. #7266 keeps a
+    // percent of an incomplete scope exactly as it is.
+    if (ctx.percentKept || ctx.percentWithheld)
+        return;
+    const kept = ctx.postFm[field];
+    const keptPercent = (0, state_document_cjs_2.toFiniteNumber)(kept?.percent);
+    if (keptPercent !== null && (keptPercent < 0 || keptPercent > 100)) {
+        ctx.postFm[field] = { ...kept, percent: Math.min(100, Math.max(0, keptPercent)) };
+        ctx.mutated = true;
+    }
+    // #7455: a percent the caller named stands when the scan saw no phase folder.
+    if (!ctx.resync || ctx.namedPercent === undefined || (ctx.openPhases?.phaseFolders ?? 0) > 0)
+        return;
+    const current = (ctx.postFm[field] ?? {});
+    if ((0, state_document_cjs_2.toFiniteNumber)(current.percent) === ctx.namedPercent)
+        return;
+    ctx.postFm[field] = { ...current, percent: ctx.namedPercent };
+    ctx.mutated = true;
+}
+function carriesOnlyStoredTotal(derived, curated) {
+    if (derived === null || typeof derived !== 'object')
+        return false;
+    const rec = derived;
+    return ['total_phases', 'completed_phases', 'completed_plans'].every((key) => rec[key] === undefined)
+        && (0, state_document_cjs_2.toFiniteNumber)(rec.total_plans) === (0, state_document_cjs_2.toFiniteNumber)(curated.total_plans);
+}
+function restoreCuratedProgress(field, cls, ctx) {
     const curated = ctx.snapshot[field];
     if (!curated)
         return;
     const derived = ctx.postFm[field];
-    const derivedMeasured = scanMeasuredSomething(cls, derived);
     const curatedMeasured = scanMeasuredSomething(cls, curated);
-    // On a resyncing write the fresh derivation is authoritative in two cases
-    // (#3756 / ADR-3473 §8.6, unchanged): when the caller EXPLICITLY named a
-    // progress-affecting field (`preserve-always`'s contract is "never
-    // overwrite unless the caller explicitly names this field" — `state update
-    // Progress` is exactly that naming, pre-existing #3242 behavior), and when
-    // the derivation measured something the curated block did not (an
-    // unmeasured CURATED block is not worth protecting). The unmeasured-DERIVED
-    // guard also stands: an incidental resync (e.g. `state add-decision`, whose
-    // `resync` defaults true for reasons that have nothing to do with
-    // `progress`) that measured nothing must not drop a real curated block
-    // (#3756's archived-milestone case) — that falls through to the wholesale
-    // restore below.
+    // #4314/#7455: with no scan, a derived block that only carries the stored
+    // plan total forward measured nothing.
+    const onlyCarried = ctx.openPhases === undefined && carriesOnlyStoredTotal(derived, curated);
+    const derivedMeasured = !onlyCarried && scanMeasuredSomething(cls, derived);
+    // On a resyncing write an UNMEASURED curated block is not worth protecting
+    // when the derivation measured something or the caller named a progress
+    // field (#3756 / ADR-3473 §8.6). Naming a field does not override a measured
+    // curated block (#7455): completed counters never fall. An incidental resync
+    // (e.g. `state add-decision`) that measured nothing must not drop a real
+    // curated block (#3756's archived-milestone case) — that falls through to the
+    // wholesale restore below.
     //
     // #4129 narrows the remaining arm. A resyncing write whose scan MEASURED
     // something while the curated block is also real previously wholesale-
@@ -722,13 +910,27 @@ function applyPreserveAlways(field, cls, ctx) {
     // mergeStrategy, finally enforced on the write path: totals derived both
     // directions (#2440), completed counters up-only (#2969), percent
     // recomputed from the merged counters.
-    if (ctx.resync && (ctx.explicitProgressField || (derivedMeasured && !curatedMeasured)))
-        return;
+    // #7266: naming another progress field (`Total Plans in Phase`, `Total Phases`) is not a refresh
+    // of the percent, so a block built from the derivation still keeps a withheld one.
+    const keepWithheld = (block) => {
+        if (!ctx.explicitPercentRefresh)
+            keepWithheldPercent(ctx, block, curated);
+    };
     let next;
-    if (cls.mergeStrategy === 'progress-ratchet' && ctx.resync && derived && derivedMeasured && curatedMeasured) {
+    if (ctx.resync && !curatedMeasured && (ctx.explicitProgressField || derivedMeasured)) {
+        if (!derived)
+            return;
+        // The derivation stands, except a percent it had no data for.
+        const block = { ...derived };
+        recomputeMergedProgressPercent(block, derived, curated, ctx.openPhases);
+        keepWithheld(block);
+        next = block;
+    }
+    else if (cls.mergeStrategy === 'progress-ratchet' && ctx.resync && derived && derivedMeasured && curatedMeasured) {
         // #4129 resync arm — see mergeResyncProgressRatchet's doc. Reached only
         // after the early-out above, so curatedMeasured is guaranteed true here.
-        next = mergeResyncProgressRatchet(curated, (derived ?? {}));
+        next = mergeResyncProgressRatchet(curated, (derived ?? {}), ctx.openPhases, ctx.explicitProgressField === true);
+        keepWithheld(next);
     }
     else if (cls.mergeStrategy === 'progress-ratchet' && ctx.deriveProgressKeys && derived && derivedMeasured) {
         // #2440: total_plans and total_phases always take the derived (post-sync)
@@ -740,44 +942,37 @@ function applyPreserveAlways(field, cls, ctx) {
         const curatedRecord = curated;
         const derivedRecord = (derived ?? {});
         const merged = { ...derivedRecord };
-        if (curatedRecord) {
-            // #2440: total_plans and total_phases always take the derived value.
-            // #2969: completed_plans and completed_phases take the derived value
-            // when it is GREATER than the curated value (gap-closure plans that
-            // completed after the plan count grew) — ratcheting UP only, never
-            // deriving downward (preserves the #3242 curated-progress protection
-            // for cases unrelated to plan-count growth, e.g. a deleted SUMMARY).
-            // percent is recomputed over the counters actually written (#5619): the
-            // disk-derived percent is only coherent with the DERIVED counters, and a
-            // stale curated percent would be incoherent against the ratcheted-up
-            // completed counts (e.g. 54/54 at 93%).
-            const ratchetUpKeys = new Set(['completed_plans', 'completed_phases']);
-            for (const [key, value] of Object.entries(curatedRecord)) {
-                if (key === 'total_plans' || key === 'total_phases' || key === 'percent')
-                    continue;
-                if (ratchetUpKeys.has(key)) {
-                    // Frontmatter scalars arrive as STRINGS ("2", not 2): coerce through
-                    // `toFiniteNumber`, never a `typeof === 'number'` test (#5619 — that
-                    // test made both sides -Infinity and the ratchet unreachable).
-                    const derivedNum = (0, state_document_cjs_2.toFiniteNumber)(derivedRecord[key]) ?? -Infinity;
-                    const curatedNum = (0, state_document_cjs_2.toFiniteNumber)(value) ?? -Infinity;
-                    // Take the derived value only when it ratchets up (strictly
-                    // greater — #2969's `>` not `>=`); else keep curated, with its
-                    // spelling, on a tie too.
-                    if (derivedNum > curatedNum)
-                        continue;
-                    merged[key] = value;
-                }
-                else {
-                    merged[key] = value;
-                }
-            }
+        // #2969: completed_plans and completed_phases take the derived value when
+        // it is GREATER than the curated value (gap-closure plans that completed
+        // after the plan count grew), never downward (the #3242 protection).
+        const ratchetUpKeys = new Set(['completed_plans', 'completed_phases']);
+        for (const [key, value] of Object.entries(curatedRecord)) {
+            if (key === 'total_plans' || key === 'total_phases' || key === 'percent')
+                continue;
+            // Frontmatter scalars arrive as STRINGS: coerce through `toFiniteNumber`
+            // (#5619). A tie keeps the curated value and its spelling.
+            if (ratchetUpKeys.has(key)
+                && ((0, state_document_cjs_2.toFiniteNumber)(derivedRecord[key]) ?? -Infinity) > ((0, state_document_cjs_2.toFiniteNumber)(value) ?? -Infinity))
+                continue;
+            merged[key] = value;
         }
-        recomputeMergedProgressPercent(merged, derivedRecord);
+        // percent is recomputed over the counters actually written (#5619).
+        recomputeMergedProgressPercent(merged, derivedRecord, curatedRecord, ctx.openPhases);
+        keepWithheld(merged);
         next = merged;
     }
     else {
         next = cloneCurated(curated);
+        // #7266: the restored block's percent is the stored one too, unless the derivation had its own.
+        const restored = next.percent;
+        const own = derived?.percent;
+        if (ctx.percentWithheld && isNumericScalar(restored) && !isNumericScalar(own)) {
+            // #7266: the refresh that names `Progress` removes it here too.
+            if (ctx.explicitPercentRefresh)
+                delete next.percent;
+            else
+                ctx.percentKept = true;
+        }
     }
     if (preservedValuesEqual(ctx.postFm[field], next))
         return;
@@ -801,16 +996,11 @@ function applyPreserveAlways(field, cls, ctx) {
  */
 function applyPreserveIfPlaceholder(_field, _cls, ctx) {
     const MILESTONE_PLACEHOLDER = 'milestone';
-    const derivedName = ctx.postFm['milestone_name'];
-    const derivedLooksLikeName = typeof derivedName === 'string'
-        && derivedName.length > 0
-        && derivedName !== MILESTONE_PLACEHOLDER
-        && !/^[\s—–:-]/.test(derivedName);
     const snapshotName = ctx.snapshot['milestone_name'];
     const snapshotNameIsReal = typeof snapshotName === 'string'
         && snapshotName.length > 0
         && snapshotName !== MILESTONE_PLACEHOLDER;
-    if (derivedLooksLikeName || !snapshotNameIsReal)
+    if (looksLikeMilestoneName(ctx.postFm['milestone_name']) || !snapshotNameIsReal)
         return;
     if (ctx.postFm['milestone_name'] !== snapshotName) {
         ctx.postFm['milestone_name'] = snapshotName;
@@ -848,7 +1038,7 @@ function applyStatePreservation(input) {
     // exist to let the body / factory-reset win, and restoring curated values
     // over that would re-lock exactly what the command was invoked to replace.
     if (transaction.kind === 'rebuild') {
-        return { postFm: input.postFm, mutated: false };
+        return { postFm: input.postFm, mutated: false, percentKept: false };
     }
     const ctx = {
         postFm: input.postFm,
@@ -858,6 +1048,11 @@ function applyStatePreservation(input) {
         bodyDeltas: transaction.bodyDeltas,
         mutated: false,
         explicitProgressField: transaction.explicitProgressField === true,
+        namedPercent: transaction.namedPercent,
+        openPhases: transaction.openPhases,
+        explicitPercentRefresh: transaction.explicitPercentRefresh === true,
+        percentWithheld: transaction.percentWithheld === true,
+        percentKept: false,
     };
     for (const field of Object.keys(exports.FIELD_CLASSIFICATION)) {
         const cls = getFieldClassification(field);
@@ -876,7 +1071,7 @@ function applyStatePreservation(input) {
             applyDerive(field, cls, ctx);
         }
     }
-    return { postFm: ctx.postFm, mutated: ctx.mutated };
+    return { postFm: ctx.postFm, mutated: ctx.mutated, percentKept: ctx.percentKept === true };
 }
 // ----------------------------------------------------------------------------
 // Body section constants (ADR-1769 §6 — single writer after migration)
@@ -898,6 +1093,30 @@ exports.STATE_MD_SECTIONS = {
     deferredItems: '## Deferred Items',
     sessionContinuity: '## Session Continuity',
 };
+const namesNoPhase = () => null;
+/** Typed over every kind, so a new one does not compile unanswered. */
+exports.STATE_TRANSITION_POINTER_WRITES = Object.freeze({
+    beginPhase: { write: true, phase: (t) => t.phaseNumber },
+    advancePlan: { write: true, phase: namesNoPhase },
+    completePhase: { write: true, phase: (t) => t.phaseNum },
+    plannedPhase: { write: false, phase: (t) => t.phaseNumber },
+    milestoneSwitch: { write: false, phase: namesNoPhase },
+    milestoneComplete: { write: false, phase: namesNoPhase },
+    patch: { write: false, phase: namesNoPhase },
+    update: { write: false, phase: namesNoPhase },
+    prune: { write: false, phase: namesNoPhase },
+    sync: { write: false, phase: namesNoPhase },
+    rebuild: { write: false, phase: namesNoPhase },
+});
+/** The table row read for one transition; a kind the dispatch will refuse says nothing. */
+function stateTransitionPointer(transition) {
+    if (!Object.prototype.hasOwnProperty.call(exports.STATE_TRANSITION_POINTER_WRITES, transition.kind)) {
+        return { write: false, phase: null };
+    }
+    const row = exports.STATE_TRANSITION_POINTER_WRITES[transition.kind];
+    const phase = row.phase(transition);
+    return { write: row.write, phase: phase === null || phase === undefined ? null : String(phase) };
+}
 // ----------------------------------------------------------------------------
 // transitionCore — pure dispatch (ADR-1769 §3)
 // ----------------------------------------------------------------------------
@@ -944,7 +1163,7 @@ function transitionCoreUnmasked(content, intent, deps) {
         case 'beginPhase':
             return beginPhaseCore(content, intent, deps);
         case 'advancePlan':
-            return advancePlanCore(content, deps);
+            return advancePlanCore(content, intent.disk, deps);
         case 'completePhase':
             return completePhaseCore(content, intent, deps);
         case 'plannedPhase':
@@ -963,6 +1182,13 @@ function transitionCoreUnmasked(content, intent, deps) {
             return syncCore(content, intent, deps);
         case 'rebuild':
             return rebuildCore(content, intent, deps);
+        default: {
+            // The cases above are the list of known kinds; the compiler keeps it equal to the union.
+            const unknown = intent;
+            const err = new Error(`unknown state transition kind ${JSON.stringify(unknown.kind)}`);
+            err.code = 'STATE_WRITE_INTENT_CHANGE_INVALID';
+            throw err;
+        }
     }
 }
 // ----------------------------------------------------------------------------
@@ -1039,21 +1265,23 @@ function beginPhaseCore(content, intent, deps) {
             updated.push(name);
         }
     };
-    // #3127 idempotency guard: if Status already contains "Executing Phase N" for
-    // the current phase number, this is a resume (e.g. --wave N continue). Skip
-    // the first-time-only fields so mid-flight state (Current Plan, Total Plans,
-    // Current Phase Name, Last Activity Description) is preserved.
+    // #3127 idempotency guard: `Status` says "Executing Phase N" for this phase and
+    // no pointer spelling names another one, so this is a resume (e.g. --wave N
+    // continue). Skip the first-time-only fields so mid-flight state (Current Plan,
+    // Total Plans, Current Phase Name, Last Activity Description) is preserved.
     // Extract from body (not full content) so the YAML `status:` key cannot
     // shadow the body Status field (#1255).
     const currentStatus = (0, state_document_cjs_1.stateExtractField)(body, 'Status') || '';
-    const isAlreadyExecuting = new RegExp(`Executing Phase\\s+${(0, pattern_cjs_1.escapeRegex)(String(intent.phaseNumber))}\\b`, 'i').test(currentStatus);
+    const isAlreadyExecuting = new RegExp(
+    // `3` is not the `3` of `3.1` or `30`.
+    `Executing Phase\\s+${(0, pattern_cjs_1.escapeRegex)(String(intent.phaseNumber))}(?![A-Za-z0-9]|[.-][A-Za-z0-9])`, 'i').test(currentStatus) && statePointerPhases(extractFrontmatter(content, deps.sourcePath), body, deps.phaseRead, String(intent.phaseNumber)).all.every((id) => unpaddedPhaseId(id) === unpaddedPhaseId(statePhaseId(intent.phaseNumber, deps.phaseRead, String(intent.phaseNumber)) ?? String(intent.phaseNumber)));
     // Status update (applies on both first-time and resume — Status is always refreshed).
     tryField('Status', `Executing Phase ${intent.phaseNumber}`);
     // Last Activity date — safe to refresh on resume (tracks when execute-phase ran).
     tryField('Last Activity', today);
     if (!isAlreadyExecuting) {
         // First-time execution: set all progress fields.
-        tryField('Last Activity Description', `Phase ${intent.phaseNumber} execution started`);
+        tryField('Last Activity Description', `Phase ${intent.phaseNumber} ${exports.PHASE_ACTIVITY.started}`);
         tryField('Current Phase', String(intent.phaseNumber));
         if (intent.phaseName) {
             tryField('Current Phase Name', intent.phaseName);
@@ -1106,7 +1334,11 @@ function beginPhaseCore(content, intent, deps) {
         // Resume path: only update Last activity timestamp in Current Position
         // (do not touch Plan:, Phase:, Status:, stopped_at, progress.percent).
         body = mutateCurrentPositionResume(body, intent, today, updated);
+        body = respellStatePhase(body, String(intent.phaseNumber), deps.phaseRead, updated);
     }
+    // Deliberate (#6168): the rebuilt document is returned even when `updated` is empty, so a re-run
+    // on non-canonical frontmatter still resyncs it. This core edits body text only, through helpers
+    // that list each edit in `updated`.
     // #2736: surface the #3127 resume decision so the adapter can drop its
     // intent-first current_phase_name override on a resume — the core just
     // preserved the mid-flight name, and an override would drift frontmatter
@@ -1114,15 +1346,16 @@ function beginPhaseCore(content, intent, deps) {
     return { content: reassemble(body), updated, data: { resumed: isAlreadyExecuting } };
 }
 /**
- * Find the `## Current Position` section, return its `{start, end}` byte
- * offsets in `body` (end is exclusive — first byte of the next section or
- * body.length). Returns `null` when the section is absent.
+ * Find the Current Position section by the readers' heading rule
+ * (`isCurrentPositionHeading`), return its `{start, end}` byte offsets in `body`.
+ * It ends at any heading of level 2 or deeper (end is exclusive). Returns `null`
+ * when the section is absent.
  *
  * ADR-1372 T6: tokenizeHeadings-based locator (fence-aware).
  */
 function locateCurrentPosition(body) {
     const hs = (0, markdown_sectionizer_cjs_1.tokenizeHeadings)(body);
-    const idx = hs.findIndex(h => h.level === 2 && /^current\s+position$/i.test(h.text));
+    const idx = hs.findIndex(state_document_cjs_1.isCurrentPositionHeading);
     if (idx === -1)
         return null;
     const h = hs[idx];
@@ -1154,6 +1387,219 @@ function locateCurrentPosition(body) {
         }
     }
     return { start, end };
+}
+/** A numbered id written whole, `11-01` or `AB-30`; not the slug `05-2024-refresh`, and `11-02.1` is the parser's. */
+const WHOLE_PHASE_ID_RE = new RegExp(`^${phaseIdMod.CASE_FLEXIBLE_PROJECT_CODE_PREFIX_SOURCE}${phaseIdMod.PHASE_NUMBER_TOKEN_SOURCE}(?:-\\d+[A-Z]?)?`
+    + '(?![A-Za-z0-9-]|\\.[A-Za-z0-9])', 'i');
+/** What the phase commands write after `Phase <id>` in `Last Activity` and its description. */
+exports.PHASE_ACTIVITY = {
+    started: 'execution started',
+    resumed: 'execution resumed',
+    planned: 'planning complete',
+    completed: 'marked complete',
+};
+/**
+ * #7461: the phase id a value starts with, taken whole; null when it names none.
+ * `own` is the id a command was given: a plain word is an id where it is that one.
+ */
+function statePhaseId(value, read = {}, own) {
+    if (typeof value !== 'string' && typeof value !== 'number')
+        return null;
+    const text = String(value).trim().replace(/^Phase[ \t]+/i, '');
+    const { convention, directoryContext } = read;
+    const asked = (id) => id.toUpperCase() === own?.toUpperCase();
+    if (directoryContext?.phaseNaming === 'custom' && convention !== 'bracket') {
+        const token = leadingWord(text);
+        const query = token ? phaseIdMod.customPhaseQuery(token, directoryContext) : null;
+        // A custom id nothing lists or records is one a phase command marked, the one asked for, or a word of an id's
+        // characters with a digit.
+        if (query && (query.listed || query.recordedId !== undefined || asked(token)
+            || WRITTEN_MARKER_RE.test(afterPhaseName(text)) || (CUSTOM_ID_SHAPE_RE.test(token) && /\d/.test(token))))
+            return token;
+    }
+    const parsed = parsePhaseFromProse(text, convention, directoryContext).phase;
+    if (parsed === null || convention === 'bracket')
+        return parsed;
+    const whole = WHOLE_PHASE_ID_RE.exec(text)?.[0];
+    if (whole === undefined)
+        return parsed;
+    // A letter prefix is part of the id only as the project code, or in the id asked for (`Week-2` is phase 2).
+    const prefix = /^([A-Za-z][A-Za-z0-9]*)-/.exec(whole)?.[1];
+    const known = prefix === undefined || prefix.toUpperCase() === directoryContext?.projectCode?.toUpperCase() || asked(whole);
+    return known ? whole : parsed;
+}
+const CUSTOM_ID_SHAPE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
+/** The markers `begin-phase`, `planned-phase` and `complete-phase` put on a `Phase` line. */
+const WRITTEN_MARKER_RE = /—\s*(?:EXECUTING|READY TO EXECUTE|COMPLETE)\b/i;
+function leadingWord(text) {
+    return text.trim().split(/[ \t:]/, 1)[0].replace(/\.$/, '');
+}
+/** A `Phase` line value without the `(name)` after its id, whose words are no marker. */
+function afterPhaseName(line) {
+    const named = /^[ \t]*(?:Phase[ \t]+)?[^\s(]+[ \t]+\(/i.exec(line);
+    if (named === null)
+        return line;
+    let depth = 1;
+    for (let i = named[0].length; i < line.length; i++) {
+        if (line[i] === '(')
+            depth++;
+        else if (line[i] === ')' && --depth === 0)
+            return line.slice(i + 1);
+    }
+    return line;
+}
+/** The phase a `Status` value says is executing, with or without a glyph before it. */
+function executingStatusId(status) {
+    return /Executing Phase\s+(\S+)/i.exec(status ?? '')?.[1] ?? null;
+}
+/**
+ * Reads the ids of `body`, fences already masked. A plain word under custom
+ * naming, and a letter prefix that is no project code, are part of an id where
+ * these commands wrote it as one: `Status`, a marked `Phase` line, or a
+ * `Last Activity` text.
+ */
+function statePhaseReader(body, read, own) {
+    const word = (value) => (typeof value === 'string' || typeof value === 'number' ? leadingWord(String(value)) : '');
+    const status = (0, state_document_cjs_1.stateExtractField)(body, 'Status');
+    const position = sliceCurrentPositionSection(body) ?? '';
+    const line = (0, state_document_cjs_1.stateExtractField)(position, 'Phase');
+    const activity = new RegExp(`(?:^|— )Phase (\\S+) (?:${Object.values(exports.PHASE_ACTIVITY).join('|')})`, 'i');
+    const written = new Set([
+        executingStatusId(status),
+        /Phase\s+(\S+)\s+complete\b/i.exec(status ?? '')?.[1],
+        line !== null && WRITTEN_MARKER_RE.test(afterPhaseName(line)) ? leadingWord(line) : null,
+        ...[
+            (0, state_document_cjs_1.stateExtractField)(body, 'Last Activity'),
+            (0, state_document_cjs_1.stateExtractField)(position, 'Last Activity'),
+            (0, state_document_cjs_1.stateExtractField)(body, 'Last Activity Description'),
+        ].map((said) => activity.exec(said ?? '')?.[1]),
+    ].filter((said) => said != null).map((said) => String(said).toUpperCase()));
+    return (value) => statePhaseId(value, read, written.has(word(value).toUpperCase()) ? word(value) : own);
+}
+const HYPHENATED_PHASE_ID_RE = /^\d+[A-Z]?-\d/i;
+/** Equal under the project's key, so `029` is `29` and `AB-29` is `29`. */
+function samePhaseKey(a, b, read) {
+    return phaseIdMod.phaseKeyFromToken(a, read.directoryContext) === phaseIdMod.phaseKeyFromToken(b, read.directoryContext);
+}
+/**
+ * The one comparison of two phase ids. Two bare hyphenated ids compare in full
+ * (`11-01` is not `11-02`); one beside a plain id is read as the shared parser reads it.
+ */
+function sameStatePhase(a, b, read = {}) {
+    if (HYPHENATED_PHASE_ID_RE.test(a) === HYPHENATED_PHASE_ID_RE.test(b))
+        return samePhaseKey(a, b, read);
+    const short = (id) => (HYPHENATED_PHASE_ID_RE.test(id)
+        ? parsePhaseFromProse(id, read.convention, read.directoryContext).phase ?? id
+        : id);
+    return samePhaseKey(short(a), short(b), read);
+}
+/** A phase id with no leading zeros: two spellings that differ by padding only write the same id. */
+function unpaddedPhaseId(id) {
+    return id.replace(/(?<![A-Za-z0-9.])0+(?=\d)/g, '');
+}
+/**
+ * The phases STATE.md names. `all` is every spelling: `current_phase`, `Current
+ * Phase`, the Current Position `Phase` line. `position` says which phase the
+ * file is on: the lines, and the key only where no line names one. A key that
+ * only shortens a line's id (`11` beside `11-01`) is that id, and a line inside
+ * a code fence is none.
+ */
+function statePointerPhases(fm, body, read = {}, own) {
+    const visible = (0, state_document_cjs_2.maskClosedFences)(body);
+    const raws = [
+        (0, state_document_cjs_1.stateExtractField)(visible, 'Current Phase'),
+        (0, state_document_cjs_1.stateExtractField)(sliceCurrentPositionSection(visible) ?? '', 'Phase'),
+    ];
+    const idOf = statePhaseReader(visible, read, own);
+    const [header, line] = raws.map(idOf);
+    const lines = [header, line].filter((id) => id !== null);
+    const key = idOf(fm['current_phase']);
+    const shortened = key !== null && raws.some((raw) => {
+        const id = idOf(raw);
+        const short = parsePhaseFromProse(raw, read.convention, read.directoryContext).phase;
+        return id !== null && short !== null && !samePhaseKey(id, key, read) && samePhaseKey(short, key, read);
+    });
+    // What the file records as its phase (#3489): the key, else `Current Phase`, else a `Phase` line a command
+    // marked; a shortened key is the line's id.
+    const marked = raws[1] !== null && WRITTEN_MARKER_RE.test(afterPhaseName(raws[1])) ? line : null;
+    return {
+        all: key === null || shortened ? lines : [key, ...lines],
+        position: lines.length > 0 || key === null ? lines : [key],
+        stored: shortened ? header ?? line : key ?? header ?? marked,
+    };
+}
+/**
+ * Whether a given `id` can be a phase of this file: it is one by itself (a number, a listed or recorded id),
+ * or the file spells it, or the file names a phase that supersedes it.
+ */
+function stateTakesPhaseId(fm, body, read, id) {
+    if (statePhaseReader((0, state_document_cjs_2.maskClosedFences)(body), read)(id) !== null)
+        return true;
+    const { all, stored } = statePointerPhases(fm, body, read, id);
+    return stored !== null || all.some((said) => sameStatePhase(said, id, read));
+}
+/** The numbered id a value starts with, prefix included, whatever says it is one; null for any other text. */
+function numberedIdAsWritten(value, read = {}) {
+    if (read.convention === 'bracket')
+        return null;
+    return WHOLE_PHASE_ID_RE.exec(String(value).trim())?.[0] ?? null;
+}
+/** Whether a `Phase:` line value carries the `— EXECUTING` marker `begin-phase` writes. */
+function hasExecutingMarker(line) {
+    return /—\s*EXECUTING\b/i.test(afterPhaseName(line));
+}
+/**
+ * #6509: the phase the Current Position `Phase:` line says is EXECUTING, when it is a different phase from
+ * `planned`; null when nothing is executing, the line is missing or unparseable, or it names the planned phase.
+ */
+function executingPhaseOtherThan(body, planned, read = {}) {
+    const visible = (0, state_document_cjs_2.maskClosedFences)(body);
+    const own = statePhaseId(planned, read, String(planned)) ?? String(planned);
+    const line = (0, state_document_cjs_1.stateExtractField)(sliceCurrentPositionSection(visible) ?? '', 'Phase');
+    const idOf = statePhaseReader(visible, read, own);
+    let id;
+    if (line !== null) {
+        // The line that states the position decides. Without the `— EXECUTING` marker `begin-phase` writes it is the
+        // planning position, even when the frontmatter status says `executing` (#3818).
+        id = hasExecutingMarker(line) ? idOf(line) : null;
+    }
+    else {
+        // With no such line: the `Current Phase` header, where `Status` says that same phase is executing.
+        const header = idOf((0, state_document_cjs_1.stateExtractField)(visible, 'Current Phase'));
+        const said = executingStatusId((0, state_document_cjs_1.stateExtractField)(visible, 'Status'));
+        id = header !== null && said !== null && sameStatePhase(header, said, read) ? header : null;
+    }
+    return id === null || sameStatePhase(id, own, read) ? null : id;
+}
+/** #6509: a value interpolated into the `Also planned:` line stays one plain, `;`-free line. */
+function plainEntryText(value) {
+    return String(value).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/;/g, ',').trim();
+}
+/**
+ * #6509: record a planned phase beside the executing one as `Also planned: Phase 3 (Gamma) — 5 plans`, one line
+ * for every planned phase; planning a phase again replaces its entry. The Phase/Plan/Status lines are not touched.
+ */
+function recordAlsoPlanned(body, phaseNumber, phaseName, planCount, read) {
+    const span = locateCurrentPosition(body);
+    if (span === null)
+        return body;
+    const section = body.slice(span.start, span.end);
+    const eol = section.includes('\r\n') ? '\r\n' : '\n';
+    const counted = planCount === null || planCount === undefined ? 'planned' : `${planCount} ${planCount === 1 ? 'plan' : 'plans'}`;
+    const safeName = phaseName ? plainEntryText(phaseName) : '';
+    const entry = `Phase ${plainEntryText(phaseNumber)}${safeName ? ` (${safeName})` : ''} — ${counted}`;
+    const existing = /^Also planned:[ \t]*([^\r\n]*)/im.exec(section);
+    const others = existing === null
+        ? []
+        : existing[1].split(/;[ \t]*/).map((e) => e.trim()).filter((e) => e !== '' && !sameStatePhase(/^Phase\s+(\S+)/i.exec(e)?.[1] ?? '', String(phaseNumber), read));
+    const line = `Also planned: ${[...others, entry].join('; ')}`;
+    if (existing !== null) {
+        return body.slice(0, span.start) + section.slice(0, existing.index) + line + section.slice(existing.index + existing[0].length) + body.slice(span.end);
+    }
+    let end = section.length;
+    while (end > 0 && /\s/.test(section[end - 1]))
+        end--;
+    return body.slice(0, span.start) + section.slice(0, end) + eol + line + section.slice(end) + body.slice(span.end);
 }
 /**
  * Return the body text of the `## Current Position` section, or `null` when it
@@ -1197,8 +1643,9 @@ function mutateCurrentPositionFirstTime(body, intent, today, updated, planLine) 
     let sectionBody = fenceMask.masked;
     // Phase line — inline first, then pipe-table fallback (#1257).
     const phaseLabel = `${intent.phaseNumber}${intent.phaseName ? ` (${intent.phaseName})` : ''} — EXECUTING`;
+    // A name may hold `$`, so each replacement here is a function: its text is never read as a pattern.
     if (/^Phase:/m.test(sectionBody)) {
-        sectionBody = sectionBody.replace(/^Phase:.*$/m, `Phase: ${phaseLabel}`);
+        sectionBody = sectionBody.replace(/^Phase:.*$/m, () => `Phase: ${phaseLabel}`);
     }
     else {
         const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Phase', phaseLabel);
@@ -1208,7 +1655,7 @@ function mutateCurrentPositionFirstTime(body, intent, today, updated, planLine) 
     // Plan line.
     const planValue = `${intent.startPlan} of ${intent.planCount ?? '?'}`;
     if (/^Plan:/m.test(sectionBody)) {
-        sectionBody = sectionBody.replace(/^Plan:.*$/m, `Plan: ${planValue}`);
+        sectionBody = sectionBody.replace(/^Plan:.*$/m, () => `Plan: ${planValue}`);
         planLine.written = true;
     }
     else {
@@ -1221,7 +1668,7 @@ function mutateCurrentPositionFirstTime(body, intent, today, updated, planLine) 
     // Status line.
     const statusValue = `Executing Phase ${intent.phaseNumber}`;
     if (/^Status:/m.test(sectionBody)) {
-        sectionBody = sectionBody.replace(/^Status:.*$/m, `Status: ${statusValue}`);
+        sectionBody = sectionBody.replace(/^Status:.*$/m, () => `Status: ${statusValue}`);
     }
     else {
         const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Status', statusValue);
@@ -1229,9 +1676,9 @@ function mutateCurrentPositionFirstTime(body, intent, today, updated, planLine) 
             sectionBody = replaced;
     }
     // Last activity line. The inline value carries date + narrative.
-    const activityValue = `${today} — Phase ${intent.phaseNumber} execution started`;
+    const activityValue = `${today} — Phase ${intent.phaseNumber} ${exports.PHASE_ACTIVITY.started}`;
     if (/^Last activity:/im.test(sectionBody)) {
-        sectionBody = sectionBody.replace(/^Last activity:.*$/im, `Last activity: ${activityValue}`);
+        sectionBody = sectionBody.replace(/^Last activity:.*$/im, () => `Last activity: ${activityValue}`);
     }
     else {
         const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Last Activity', activityValue) ??
@@ -1246,6 +1693,37 @@ function mutateCurrentPositionFirstTime(body, intent, today, updated, planLine) 
     return body.slice(0, span.start) + restored + body.slice(span.end);
 }
 /**
+ * Writes `id` in the `Current Phase` line and the Current Position `Phase` line
+ * where they spell that number with other zero padding, and changes nothing else.
+ */
+function respellStatePhase(body, id, read, updated) {
+    // The value with `id` in place of the other spelling; null where there is none.
+    const respelled = (value) => {
+        const found = statePhaseId(value, read, id);
+        if (value === null || found === null)
+            return null;
+        // As written: a prefix the reading leaves out is still another text.
+        const old = numberedIdAsWritten(value, read) ?? found;
+        return old === id ? null : value.replace(old, () => id);
+    };
+    const take = (field, next, text) => {
+        if (next === null)
+            return text;
+        updated.push(field);
+        return next;
+    };
+    const header = respelled((0, state_document_cjs_1.stateExtractField)((0, state_document_cjs_2.maskClosedFences)(body), 'Current Phase'));
+    const headed = header === null ? body : take('Current Phase', (0, state_document_cjs_1.stateReplaceField)(body, 'Current Phase', header), body);
+    const span = locateCurrentPosition(headed);
+    if (span === null)
+        return headed;
+    const section = headed.slice(span.start, span.end);
+    const line = respelled((0, state_document_cjs_1.stateExtractField)((0, state_document_cjs_2.maskClosedFences)(section), 'Phase'));
+    if (line === null)
+        return headed;
+    return headed.slice(0, span.start) + take('Phase', (0, state_document_cjs_1.stateReplaceField)(section, 'Phase', line), section) + headed.slice(span.end);
+}
+/**
  * Resume ## Current Position mutation: only update Last activity line
  * (preserves Plan/Phase/Status — #3127). Mirrors state.cts:2329-2363
  * byte-for-behaviour.
@@ -1256,13 +1734,13 @@ function mutateCurrentPositionResume(body, intent, today, updated) {
         return body;
     const fenceMask = (0, markdown_sectionizer_cjs_1.maskFences)(body.slice(span.start, span.end));
     let sectionBody = fenceMask.masked;
-    const resumeActivity = `Last activity: ${today} — Phase ${intent.phaseNumber} execution resumed (wave continue)`;
+    const resumeActivity = `${today} — Phase ${intent.phaseNumber} ${exports.PHASE_ACTIVITY.resumed} (wave continue)`;
     if (/^Last activity:/im.test(sectionBody)) {
-        sectionBody = sectionBody.replace(/^Last activity:.*$/im, resumeActivity);
+        sectionBody = sectionBody.replace(/^Last activity:.*$/im, () => `Last activity: ${resumeActivity}`);
         updated.push('Last activity (resume)');
     }
     else {
-        // Pipe-table format fallback (#1255).
+        // Bold or pipe-table format fallback (#1255): the value carries no label.
         const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Last Activity', resumeActivity) ??
             (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Last activity', resumeActivity);
         if (replaced !== null) {
@@ -1275,6 +1753,48 @@ function mutateCurrentPositionResume(body, intent, today, updated) {
         return body;
     return body.slice(0, span.start) + restored + body.slice(span.end);
 }
+/**
+ * The two value grammars `Current Plan` / `Plan` accept, ANCHORED to the whole
+ * value. These are the executable half of `STATE_FIELD_SCHEMA.current_plan`'s
+ * declared `acceptedShapes` (`['N', 'N of M']`); ADR-3473 §8.8 keeps the parser
+ * hand-written and has rows 23/24/25 assert the two agree, so widening one
+ * without the other goes red rather than drifting.
+ *
+ * Anchoring is the whole point. An unanchored `/of\s+(\d+)/` reads a total out
+ * of prose — `Current Plan: 4 — blocked on review of 2 PRs` yields `4 of 2`,
+ * which is `currentPlan >= totalPlans`, which WRITES a terminal
+ * "Phase complete" status into the user's STATE.md. Refusing to guess is the
+ * behaviour #3840/`308c17505` settled for a malformed feature `order`, and it
+ * applies here for the same reason: a wrong parse and a right one are
+ * output-identical to the caller.
+ *
+ * The anchor that does the work is the one at the START. A trailing remainder
+ * is allowed after the total because `Plan: 2 of 5 in current phase` is a real,
+ * tested shape this field has always carried — the suffix is a human note, not
+ * a second number. Prose is still refused, because the refusal comes from
+ * requiring `of <total>` to follow the leading number IMMEDIATELY: in
+ * `4 — blocked on review of 2 PRs` what follows `4` is ` — blocked`, so there
+ * is nothing for the total to be read from.
+ *
+ * BOTH grammars carry the same trailing tolerance, deliberately. An earlier
+ * revision anchored `N` hard (`/^(\d+)\s*$/`) while leaving `N of M` open,
+ * which hard-errored on values base parsed happily via `parseInt`:
+ * `Total Plans in Phase: 5 phases` and `Current Plan: 3 (blocked)`. #3784's own
+ * brief puts "validating or normalizing plan numbers beyond this transition's
+ * read/write" out of scope, so refusing an annotation nobody complained about
+ * was a narrowing this issue does not license. The prose defect is closed by
+ * the START anchor, not by forbidding suffixes: with a `Total Plans in Phase`
+ * sibling present the total never comes from the value's text at all, and
+ * without one `4 — blocked on review of 2 PRs` still fails `N of M` because
+ * ` — blocked` does not follow the leading number with `of`.
+ *
+ * CRLF survives, but state the mechanism accurately: `stateExtractField`'s own
+ * `(.+)` capture stops before the `\r` — JS `.` excludes CR as a
+ * LineTerminator — so the value these grammars receive is already CR-free on
+ * the common path. The trailing group is what covers the case where a CR does
+ * reach here, and `\s` matching CR is why it works. It is belt-and-braces, not
+ * the primary defence.
+ */
 const PLAN_SHAPE_N = /^(\d+)(?:\s.*)?$/;
 const PLAN_SHAPE_N_OF_M = /^(\d+)\s+of\s+(\d+)(?:\s.*)?$/;
 /**
@@ -1294,26 +1814,25 @@ function planNumberFrom(digits) {
 /**
  * The one plan-position parse: legacy pair first, then the hybrid, then
  * compound. `advancePlanCore` and `readPlanPosition` both consume it, so the
- * precedence is decided in exactly one place (#5786).
- *
- * These branches decide ONE thing: which numbers the position is read from.
- * They deliberately do not record which FIELD supplied them, because the
- * advance write path writes every spelling back from its own raw text (#3791
- * review round 6, B1/M1).
+ * precedence is decided in exactly one place (#5786). `planSource` is the text
+ * the `Plan` field is read from, where that is not the whole of `content`.
  *
  * Every branch reads its numbers out of an ANCHORED match's capture groups.
  * Nothing here calls parseInt on a raw field value, so a value the grammar
  * does not fully describe cannot half-parse into a plausible number.
  */
-function parsePlanFields(content) {
+function parsePlanFields(content, planSource = content, elsewhere) {
     const legacyPlan = (0, state_document_cjs_1.stateExtractField)(content, 'Current Plan');
-    const legacyTotal = (0, state_document_cjs_1.stateExtractField)(content, 'Total Plans in Phase');
-    const planField = (0, state_document_cjs_1.stateExtractField)(content, 'Plan');
+    const planField = (0, state_document_cjs_1.stateExtractField)(planSource, 'Plan');
+    // With `elsewhere`, a total comes from `planSource`, else (where no line says `N of M`) from `elsewhere`.
+    let legacyTotal = (0, state_document_cjs_1.stateExtractField)(elsewhere === undefined ? content : planSource, 'Total Plans in Phase');
+    if (legacyTotal === null && elsewhere !== undefined && ![legacyPlan, planField].some((v) => v !== null && PLAN_SHAPE_N_OF_M.test(v))) {
+        legacyTotal = (0, state_document_cjs_1.stateExtractField)(elsewhere, 'Total Plans in Phase');
+    }
     const legacyNMatch = legacyPlan ? PLAN_SHAPE_N.exec(legacyPlan) : null;
     const legacyNofMMatch = legacyPlan ? PLAN_SHAPE_N_OF_M.exec(legacyPlan) : null;
     const totalNMatch = legacyTotal ? PLAN_SHAPE_N.exec(legacyTotal) : null;
     const planNofMMatch = planField ? PLAN_SHAPE_N_OF_M.exec(planField) : null;
-    const planNMatch = planField ? PLAN_SHAPE_N.exec(planField) : null;
     let current = null;
     let total = null;
     if (legacyPlan && legacyTotal && (legacyNMatch || legacyNofMMatch) && totalNMatch) {
@@ -1344,7 +1863,7 @@ function parsePlanFields(content) {
     // `current_*` key to hang a row on. An accepted shape with no schema row and
     // no forcing test is exactly the drift this diff is otherwise built to
     // prevent, so the shape is refused and named in the error instead.
-    return { legacyPlan, planField, legacyNMatch, legacyNofMMatch, planNofMMatch, planNMatch, current, total };
+    return { legacyNofMMatch, planNofMMatch, current, total };
 }
 /**
  * Read the recorded plan position out of a STATE.md document through the one
@@ -1379,36 +1898,27 @@ function readRecordedPlanTotal(content) {
         return fromCurrentPlan;
     return planNofMMatch ? planNumberFrom(planNofMMatch[2]) : null;
 }
-/**
- * Advance the leading integer of a written plan value, preserving everything
- * the author wrote around it: the zero-padding width ("04" -> "05") and any
- * trailing remainder ("2 of 99" -> "3 of 99", and the `\r` of a CRLF file).
- *
- * The three parse branches disagree about the field NAME and about whether a
- * total is carried inline, but they agree completely about this: only the
- * leading digits are the plan number, and nothing else on the line belongs to
- * this transition. Writing `String(newPlan)` instead — as the legacy branch
- * did — discards the author's text on a branch nobody was reading.
- *
- * padStart never truncates, so 09 -> 10 widens rather than clipping.
- */
-function bumpLeadingNumber(raw, next) {
-    const digits = /^\d+/.exec(raw);
-    // Total rather than pass-through. `raw.replace(/^\d+/, …)` returns the input
-    // unchanged when there are no leading digits, so `+2` advanced in `data` and
-    // wrote the file untouched — the command reported progress it had not made
-    // and could be re-run forever. The grammars make that unreachable today;
-    // returning null keeps it unreachable if a fourth branch is ever added.
-    if (!digits)
-        return null;
-    return raw.replace(/^\d+/, () => String(next).padStart(digits[0].length, '0'));
+/** `next` in the zero-padded width of `own` ("04" -> "05", "10" -> "2"). */
+function paddedAs(own, next) {
+    return String(next).padStart(own.startsWith('0') ? own.length : 0, '0');
 }
 /**
- * Update fields within the ## Current Position section for advancePlan.
- * Mirrors `updateCurrentPositionFields` (state.cts:496) byte-for-behaviour:
+ * The written plan value with its position `current` and, where it says `of M`,
+ * its total `total`. Zero padding and any trailing text stay. Null for a value
+ * that does not start with a number, which is left as written.
+ */
+function renumberedPlan(raw, current, total) {
+    if (!PLAN_SHAPE_N.test(raw))
+        return null;
+    return raw
+        .replace(/^\d+/, (own) => paddedAs(own, current))
+        .replace(/^(\d+\s+of\s+)(\d+)/, (_all, lead, own) => lead + paddedAs(own, total));
+}
+/**
+ * Update fields within the ## Current Position section, for plannedPhase:
  * only replaces Status / Last Activity when the existing value is a known
  * template default (Knuth invariant: preserve executor-authored values).
- * Plan is always replaced (system-derived, never executor-authored).
+ * Phase is always replaced (system-derived, never executor-authored).
  *
  * Cannot import `updateCurrentPositionFields` from state.cjs directly (circular
  * dep: state.cjs → state-transition.cjs → state.cjs), so the mutation is
@@ -1422,14 +1932,14 @@ function mutateCurrentPositionForAdvance(content, fields, statusDefaults, lastAc
     let sectionBody = fenceMask.masked;
     let mutated = false;
     // #3395: Phase is always replaced when a caller passes it — system-derived,
-    // not executor-authored (same rule as Plan below). plannedPhaseCore uses
+    // not executor-authored. plannedPhaseCore uses
     // this so the transition that declares phase N planned also owns the `Phase:`
     // line the frontmatter resync and `state json` re-derive current_phase from;
     // before, the line survived stale from a previous phase and every
     // body-derived consumer kept reading it (#948 class).
     if (fields.phase) {
         if (/^Phase:/m.test(sectionBody)) {
-            sectionBody = sectionBody.replace(/^Phase:.*$/m, `Phase: ${fields.phase}`);
+            sectionBody = sectionBody.replace(/^Phase:.*$/m, () => `Phase: ${fields.phase}`);
             mutated = true;
         }
         else {
@@ -1455,81 +1965,6 @@ function mutateCurrentPositionForAdvance(content, fields, statusDefaults, lastAc
             mutated = true;
         }
     }
-    if (fields.plan || fields.currentPlan) {
-        // Plan is always replaced — system-derived, not executor-authored.
-        //
-        // Which NAME to write is decided by what the SECTION carries, not by which
-        // header field the value was read from. Mirroring the header was wrong in
-        // both directions: a legacy header with a `Current Plan:` section line left
-        // the section a plan behind, and a hybrid header with a `Plan:` section line
-        // mutated nothing at all. The invariant is per-name — every site spelled
-        // `Current Plan` gets the `Current Plan` value, every `Plan` site gets the
-        // `Plan` value — so both are passed in and each is written where its own
-        // name appears.
-        //
-        // Title-Case LITERALS reach both the regex and stateReplaceField
-        // (ADR-3408 §8.3(b)): a literal cannot collide with a lowercase/snake_case
-        // frontmatter key, whatever the caller passed.
-        //
-        // The replacements go through a replacer FUNCTION, never a replacement
-        // string. `fields.plan` is derived from file content, and `String.replace`
-        // expands `$&`, `` $` `` and `$'` in a replacement string — a STATE.md
-        // carrying `Current Plan: 04 of 06 $&` would splice part of itself into the
-        // document. `stateReplaceField` already uses a function for this reason;
-        // these arms now agree with it.
-        // Each name is written INDEPENDENTLY, and each falls back on its own.
-        //
-        // Two defects lived in the previous shape, both of which produced the
-        // split-brain document this arm exists to prevent:
-        //
-        //   - The fallback was guarded by `!mutated`, and `mutated` is FUNCTION-wide
-        //     — already set by the `phase`/`status`/`lastActivity` arms above, which
-        //     `advancePlanCore` always populates. A section spelled `**Current
-        //     Plan:**` (bold) or as a pipe-table row therefore skipped its fallback
-        //     because an UNRELATED field had been refreshed, and the section stayed a
-        //     plan behind the header.
-        //   - The fallback then picked ONE name by ternary. In the legacy shape both
-        //     values are populated, so it always chose `Current Plan` and a
-        //     `**Plan:**` section line — which base did write — got nothing.
-        //
-        // `planWritten` is local, so nothing outside this arm can satisfy its guard.
-        let planWritten = false;
-        const writePlanField = (name, value) => {
-            if (!value)
-                return;
-            // Plain `Name:` line first. Title-Case LITERALS reach both the regex and
-            // stateReplaceField (ADR-3408 §8.3(b)), and the replacement goes through a
-            // replacer FUNCTION so a `$&` / `` $` `` / `$'` in the author's text is not
-            // expanded into the document.
-            if (name === 'Current Plan') {
-                if (/^Current Plan:/m.test(sectionBody)) {
-                    sectionBody = sectionBody.replace(/^Current Plan:.*$/m, () => `Current Plan: ${value}`);
-                    planWritten = true;
-                    return;
-                }
-                const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Current Plan', value);
-                if (replaced !== null) {
-                    sectionBody = replaced;
-                    planWritten = true;
-                }
-                return;
-            }
-            if (/^Plan:/m.test(sectionBody)) {
-                sectionBody = sectionBody.replace(/^Plan:.*$/m, () => `Plan: ${value}`);
-                planWritten = true;
-                return;
-            }
-            const replaced = (0, state_document_cjs_1.stateReplaceField)(sectionBody, 'Plan', value);
-            if (replaced !== null) {
-                sectionBody = replaced;
-                planWritten = true;
-            }
-        };
-        writePlanField('Current Plan', fields.currentPlan);
-        writePlanField('Plan', fields.plan);
-        if (planWritten)
-            mutated = true;
-    }
     if (!mutated)
         return content;
     const restored = fenceMask.restore(sectionBody);
@@ -1537,41 +1972,37 @@ function mutateCurrentPositionForAdvance(content, fields, statusDefaults, lastAc
         return content;
     return content.slice(0, span.start) + restored + content.slice(span.end);
 }
-// ----------------------------------------------------------------------------
-// advancePlan — intent implementation (Phase 2)
-// ----------------------------------------------------------------------------
+/** The lines of `set` that hold `field`: the one the field reader reads and the one the writer takes. */
+function fieldLines(lines, set, field) {
+    const view = lines.map((line, i) => (set(i) ? line : '')).join('\n');
+    const found = [(0, state_document_cjs_1.stateFieldRead)(view, field)?.at, (0, state_document_cjs_1.stateFieldWriteTarget)(view, field)?.at]
+        .flatMap((at) => (at === undefined ? [] : [view.slice(0, at).split('\n').length - 1]));
+    return [...new Set(found)];
+}
 /**
  * Apply an `advancePlan` transition to STATE.md content.
  *
- * Parses Current Plan / Total Plans in any of three shapes — the legacy
- * separate fields, the compound "Plan: X of Y", or the hybrid
- * "Current Plan: X of Y" (legacy name, compound value, no Total Plans
- * sibling) — increments the plan number, updates body fields
- * and the ## Current Position section. When currentPlan >= totalPlans,
- * takes the phase-complete branch (sets Status to "Phase complete — ready
- * for verification") instead of advancing.
- *
- * Uses `stateReplaceFieldIfTemplate` (template-default-aware) to preserve
- * executor-authored field values (Knuth invariant from cmdStateAdvancePlan).
- *
- * Returns `data.advanced` / `data.currentPlan` / `data.totalPlans` for the
- * adapter to construct CLI output.
+ * The plan position and the total come from the plan files (`disk`), never from
+ * a count in STATE.md. The document supplies the spelling of each position line
+ * and the position it claimed, which the result names beside the new one.
+ * Fields are read and written above the first level-2 heading and inside
+ * `## Current Position`. For `Current Plan` with its total, `Status` and `Last
+ * Activity`, the line the shared field reader takes is written too when it
+ * stands above the section or neither of those answers for the field; `Plan`
+ * never elsewhere. With no section, the whole body. `Status` is written only
+ * over a template value. `data.places` lists every line written, for the write's
+ * verification; `data.answered` what the command says per frontmatter key.
  */
-function advancePlanCore(content, deps) {
+function advancePlanCore(content, disk, deps) {
     const today = deps.clock.localToday();
     // #1255: body-field replacements operate on body only (frontmatter stripped),
     // not on the full content. The YAML `status:` key matches `^Status:\s*`
     // before the body field if full content is passed (codex Phase 2 review:
     // HIGH blocking finding — same pattern beginPhaseCore already handles).
-    const { body: initialBody, reassemble } = beginFrontmatterReassembly(content, deps.sourcePath);
-    let body = initialBody;
+    const { body, reassemble } = beginFrontmatterReassembly(content, deps.sourcePath);
     // #3807: refuse a Current Position section carrying more than one `Phase:`
-    // entry BEFORE mutating. The plan fields below come from document-wide
-    // first-match extraction, so in a wave-log style section (one entry per
-    // completed wave) the FIRST entry's plan counter silently advanced — in the
-    // reporting incident, a hard-gated final plan 7→8 of 8 — while the entry
-    // the caller meant sat untouched below it, with advanced:true and no
-    // ambiguity signal. advance-plan now refuses before acting. Scoped via the
+    // entry BEFORE mutating: in a wave-log style section (one entry per
+    // completed wave) the FIRST entry is not the one the caller means. Scoped via the
     // #2956 canonical locator (stateCurrentPositionSlice — H2 or H3 heading,
     // the same one cmdStateAdvancePlan's own milestone read uses); NO whole-body
     // fallback — a legacy-format document with unrelated `Phase:` history lines
@@ -1592,182 +2023,151 @@ function advancePlanCore(content, deps) {
             };
         }
     }
-    // Parse plan number — legacy pair first, then the hybrid, then compound.
-    //
-    // These branches decide ONE thing: which numbers the advance is computed
-    // from. They deliberately do not record which FIELD supplied them, because
-    // the write path no longer asks — every spelling is written back from its own
-    // raw text (#3791 review round 6, B1/M1). An earlier revision tracked a
-    // `planSourceField`/`planRawValue` pair here and then wrote the OTHER
-    // spelling from this one's numbers, which is precisely how a field ended up
-    // holding a value nothing had derived for it.
-    const { legacyPlan, planField, legacyNMatch, legacyNofMMatch, planNofMMatch, planNMatch, current: parsedCurrent, total: parsedTotal, } = parsePlanFields(content);
-    if (parsedCurrent === null || parsedTotal === null) {
-        return { content: reassemble(body), updated: [], data: { error: true } };
-    }
-    const currentPlan = parsedCurrent;
-    const totalPlans = parsedTotal;
-    // Each SPELLING's own plan number, read from its own value (#3791 review
-    // round 6, B1/M1). The parse above picks ONE field to advance FROM; these are
-    // what each field independently claims, and they are the only honest basis
-    // for writing that field back.
-    const legacyOwnCurrent = legacyNMatch || legacyNofMMatch
-        ? planNumberFrom((legacyNMatch ?? legacyNofMMatch)[1])
-        : null;
-    const planOwnCurrent = planNofMMatch || planNMatch
-        ? planNumberFrom((planNofMMatch ?? planNMatch)[1])
-        : null;
-    // A document carrying BOTH spellings with DIFFERENT plan numbers disagrees
-    // with itself, and no rule here can say which half is right. Refuse.
-    //
-    // This is the #3807 posture one field over: name the conflict, let the caller
-    // resolve it, never pick. The alternative shipped in an earlier revision of
-    // this PR and was the round-6 Blocker — with `Plan` as the parse source, the
-    // write path re-stamped `Current Plan`'s value with the number it had just
-    // derived from `Plan`, so `Current Plan: 7` beside `Plan: 2 of 5` silently
-    // became `Current Plan: 3`. A number with no relationship to the field it was
-    // written into, no error, no diagnostic.
-    //
-    // Placed BEFORE the phase-complete branch deliberately. Guarding only the
-    // normal advance leaves `Current Plan: 7` beside `Plan: 5 of 5` writing a
-    // terminal "Phase complete — ready for verification" into a document whose
-    // two spellings never agreed on where execution was.
-    //
-    // Differing TOTALS are NOT a disagreement about position and are preserved,
-    // not resolved: `Current Plan: 2` / `Total Plans in Phase: 5` beside
-    // `Plan: 2 of 9` advances to `3` and `3 of 9`. Reconciling the two totals
-    // would be this transition inventing an answer to a question nobody asked it.
-    if (legacyOwnCurrent !== null && planOwnCurrent !== null && legacyOwnCurrent !== planOwnCurrent) {
-        return {
-            content: reassemble(body),
-            updated: [],
-            data: {
-                error: true,
-                reason: 'ambiguous_plan_position',
-                plan_candidates: [
-                    `Current Plan: ${legacyPlan}`,
-                    `Plan: ${planField}`,
-                ],
-            },
-        };
-    }
-    const updated = [];
-    const statusDefaults = state_document_cjs_2.KNOWN_TEMPLATE_DEFAULTS['Status'];
-    const lastActivityDefaults = state_document_cjs_2.KNOWN_TEMPLATE_DEFAULTS['Last Activity'];
-    if (currentPlan >= totalPlans) {
-        // Phase-complete branch.
-        body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Status', statusDefaults, 'Phase complete — ready for verification') || body;
-        body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Last Activity', lastActivityDefaults, today) || body;
-        body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Last activity', lastActivityDefaults, today) || body;
-        body = mutateCurrentPositionForAdvance(body, {
-            status: 'Phase complete — ready for verification',
-            lastActivity: today,
-        }, statusDefaults, lastActivityDefaults);
-        updated.push('Status', 'Last Activity', 'Current Position');
-        return {
-            content: reassemble(body),
-            updated,
-            data: { advanced: false, reason: 'last_plan', current_plan: currentPlan, total_plans: totalPlans, status: 'ready_for_verification' },
-        };
-    }
-    // Normal advance branch.
-    const newPlan = currentPlan + 1;
-    // The value each SPELLING should carry after the advance. A document may hold
-    // both names (a `Current Plan:` header and a `Plan:` line in the section, or
-    // the reverse), and each has always rendered differently — the legacy field
-    // holds a bare/padded number while the section's `Plan:` line holds the
-    // compound `N of M`.
-    //
-    // Each is advanced from ITS OWN raw text, never from the other's numbers
-    // (#3791 review round 6, B1/M1). `bumpLeadingNumber` replaces only the leading
-    // digits, so the field's zero-padding width, its own ` of M` and any trailing
-    // annotation all survive — which is what the changeset claims, and what the
-    // previous revision did only for whichever field happened to be the parse
-    // source. The other field it re-stamped from numbers that were never its own.
-    const advanceOwn = (raw, own) => {
-        if (raw === null)
-            return undefined;
-        // Present but unreadable (`Plan: TBD`). Leave it exactly as authored: this
-        // transition cannot advance what it cannot read, and writing a derived
-        // number over it is the fabrication B1 was filed for. Stale-and-untouched is
-        // honest; refusing the whole document because an unrelated line is
-        // unreadable would be a narrowing #3784 does not license.
-        if (own === null)
-            return undefined;
-        return bumpLeadingNumber(raw, newPlan) ?? undefined;
+    // With a Current Position section, the text above the first level-2 heading and the section are
+    // HOME, which is read first. With no section the whole body is one place.
+    const section = (0, state_document_cjs_1.stateCurrentPositionSection)(body);
+    const lines = body.split('\n');
+    const offsets = [];
+    lines.reduce((at, line) => (offsets.push(at), at + line.length + 1), 0);
+    const between = (from, to) => (i) => offsets[i] >= from && offsets[i] < to;
+    const inSection = section === null ? () => false : between(section.bodyStart, section.bodyEnd);
+    const above = section === null ? () => true : between(0, Math.min(section.bodyStart, (0, markdown_sectionizer_cjs_1.tokenizeHeadings)(body).find((h) => h.level === 2)?.offset ?? body.length));
+    const home = section === null ? [above] : [above, inSection];
+    const homeLines = (field) => home.flatMap((set) => fieldLines(lines, set, field));
+    // The line the shared field reader takes from the whole body.
+    const readerLine = (field) => {
+        const at = (0, state_document_cjs_1.stateFieldRead)(body, field)?.at;
+        return at === undefined ? null : body.slice(0, at).split('\n').length - 1;
     };
-    // Title-Case LITERALS to stateReplaceField (ADR-3408 §8.3(b)): a literal
-    // cannot collide with a lowercase/snake_case frontmatter key, so it is safe
-    // regardless of how the content argument was derived. `body` here is in fact
-    // `stripFrontmatter(content)`, but the write-path drift guard does not do
-    // dataflow tracking (by design), and satisfying its invariant by construction
-    // is better than asking a reader to re-derive that it holds.
-    // One value per SPELLING, then write both names everywhere they appear.
-    //
-    //   `Current Plan` — whatever the author wrote, advanced in place: padding
-    //                    and any ` of M` preserved.
-    //   `Plan`         — likewise, so its OWN total survives. `Plan: 2 of 9`
-    //                    beside a `Total Plans in Phase: 5` advances to
-    //                    `3 of 9`, not `3 of 5`: the two totals disagreeing is
-    //                    the document's business, not this transition's to
-    //                    reconcile.
-    //
-    // The two are deliberately different strings for the legacy shape, which is
-    // why this is a per-name value rather than one shared display value. Writing
-    // only the name the value was PARSED from is what left the other name stale:
-    // a `**Plan:** 2 of 6` header beside a `Current Plan:` line advanced one and
-    // not the other, in whichever direction the precedence happened to fall.
-    //
-    // Each write is a no-op when that name is absent (`stateReplaceField` returns
-    // null), so a document carrying only one spelling is unaffected — and
-    // `undefined` means "present but not advanceable", which is left untouched
-    // rather than overwritten.
-    const currentPlanDisplayValue = advanceOwn(legacyPlan, legacyOwnCurrent);
-    const planDisplayValue = planField === null
-        // No top-level `Plan:` field to advance, but the `## Current Position`
-        // section may still carry a `Plan:` line in a shape `stateExtractField`
-        // does not read. There is no raw text here to preserve, so it gets the
-        // compound rendering that line has always carried.
-        ? `${newPlan} of ${totalPlans}`
-        : advanceOwn(planField, planOwnCurrent);
-    if (currentPlanDisplayValue !== undefined) {
-        body = (0, state_document_cjs_1.stateReplaceField)(body, 'Current Plan', currentPlanDisplayValue) || body;
+    // Written: HOME's lines, and the reader's line when it stands above the section or HOME does not
+    // answer for the field.
+    const written = (field, answers = homeLines(field).length > 0) => {
+        const read = readerLine(field);
+        return section !== null && read !== null && (offsets[read] < section.bodyStart || !answers)
+            ? [...home, (i) => i === read] : home;
+    };
+    const textOf = (set) => lines.filter((_, i) => set(i)).join('\n');
+    const homeText = home.map(textOf).join('\n');
+    // A HOME with a line for the current number answers for it, readable or not.
+    const ownsNumber = ['Plan', 'Current Plan'].some((field) => homeLines(field).length > 0);
+    const recorded = parsePlanFields(ownsNumber ? homeText : body, homeText, body);
+    if (recorded.current === null || recorded.total === null) {
+        // #6168: a refusal returns the INPUT document, not `reassemble(body)`.
+        // The rebuild re-serializes the frontmatter (re-quoting scalars), so the
+        // no-op guard (`modified === content`) did not fire and the sync step then
+        // added its fields and wrote the refusal to disk.
+        // Only refusals must be no-ops; the begin, complete and planned phase cores are not refusals and
+        // rebuild on purpose (see the comment at each of their returns).
+        return { content, updated: [], data: { error: true } };
     }
-    // Only touch `Plan` when the document actually declares one. Writing it
-    // unconditionally meant a `stateReplaceField` whose first match could be any
-    // `Plan:` line anywhere in the body — including prose outside
-    // `## Current Position` that was never a field. `planField` is the read of
-    // that same field from the top of this function, so the write is scoped to a
-    // document that has one.
-    if (planField !== null && planDisplayValue !== undefined) {
-        body = (0, state_document_cjs_1.stateReplaceField)(body, 'Plan', planDisplayValue) || body;
+    if (disk === undefined) {
+        throw new Error('advancePlan: no plan position was handed in; it comes from the plan files, never from STATE.md');
     }
-    body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Status', statusDefaults, 'Ready to execute') || body;
-    body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Last Activity', lastActivityDefaults, today) || body;
-    body = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Last activity', lastActivityDefaults, today) || body;
-    body = mutateCurrentPositionForAdvance(body, {
-        status: 'Ready to execute',
-        lastActivity: today,
-        // Both spellings, each with its own value. The section writes whichever
-        // name it actually carries; passing only the header's name is what left
-        // two sites disagreeing about where execution is.
-        plan: planDisplayValue,
-        currentPlan: currentPlanDisplayValue,
-    }, statusDefaults, lastActivityDefaults);
-    // Report `Current Plan` only when it actually moved. The write above is
-    // conditional now — a `Current Plan:` that is present but unreadable is left
-    // as authored — so an unconditional push here would report progress this
-    // transition had not made, which is the same sin `bumpLeadingNumber` returns
-    // null to avoid. `reconcileReportedFields` at the `state.cts` caller would
-    // catch it against the persisted bytes, but `transitionCore`'s own `updated`
-    // is consumed directly too and has to be true on its own.
-    if (currentPlanDisplayValue !== undefined)
-        updated.push('Current Plan');
-    updated.push('Status', 'Last Activity', 'Current Position');
+    if (disk.state === 'declined')
+        return { content, updated: [], data: { advanced: false, ...disk.data } };
+    // What the document claimed: the Current Position line, else the first spelling.
+    const stated = section === null ? null : parsePlanFields(textOf(inSection));
+    const previous = stated?.current ?? recorded.current;
+    // A total found only elsewhere, beside a number HOME holds, makes the position readable and claims nothing.
+    const foreignTotal = ownsNumber && parsePlanFields(homeText).total === null;
+    const previousTotal = stated?.total ?? (foreignTotal ? null : recorded.total);
+    // With every plan retired the files count none, and the position lines stay.
+    const counted = disk.total > 0;
+    const current = counted ? disk.ordinal : previous;
+    const total = counted ? disk.total : previousTotal ?? recorded.total;
+    const claimsLast = previousTotal !== null && previous >= previousTotal;
+    const places = [];
+    // The body lines the command names in `updated`: a `Plan` line of the section is named by
+    // `Current Position` alone.
+    const named = new Set();
+    let sectionWritten = false;
+    // `next` judges the value of the very line it changes. `rule` is what the caller's field allows:
+    // an empty line filled, and a section line left for `Current Position` to name.
+    const write = (sets, field, next, rule = {}) => {
+        for (const i of sets.flatMap((set) => fieldLines(lines, set, field))) {
+            const raw = stateReplacedFieldValue(lines[i], field);
+            const value = raw === null || (raw === '' && !rule.fillsEmpty) ? null : next(raw);
+            if (value === null || value === raw)
+                continue;
+            const replaced = (0, state_document_cjs_1.stateReplaceField)(lines[i], field, value);
+            if (replaced === null || replaced === lines[i])
+                continue;
+            lines[i] = replaced;
+            places.push({ field, value });
+            if (inSection(i))
+                sectionWritten = true;
+            if (!(rule.sectionNamesIt && inSection(i)))
+                named.add(field);
+        }
+    };
+    if (counted) {
+        const position = (raw) => renumberedPlan(raw, current, total);
+        write(written('Current Plan', ownsNumber), 'Current Plan', position);
+        write(written('Total Plans in Phase', ownsNumber), 'Total Plans in Phase', (raw) => (PLAN_SHAPE_N.test(raw) ? raw.replace(/^\d+/, (own) => paddedAs(own, total)) : null));
+        write(home, 'Plan', (raw) => (raw === '' ? `${current} of ${total}` : position(raw)), { fillsEmpty: true, sectionNamesIt: true });
+    }
+    const corrected = places.length > 0;
+    // What the command says, per frontmatter key: the position, and each field's HOME lines, else the
+    // reader's line.
+    const answered = () => {
+        const said = (field) => {
+            const own = homeLines(field);
+            const read = readerLine(field);
+            return (own.length > 0 || read === null ? own : [read]).map((i) => stateReplacedFieldValue(lines[i], field) ?? '');
+        };
+        return [
+            { key: 'current_plan', values: [String(current)] },
+            { key: 'status', values: said('Status') },
+            { key: 'last_activity', values: said('Last Activity') },
+        ];
+    };
+    // #7392: the position stays on a plan that ran and ended blocked, and the text already says so.
+    if (!claimsLast && !corrected && disk.state === 'position' && disk.planName !== null && disk.blocked.includes(disk.planName)) {
+        return {
+            content,
+            updated: [],
+            data: { advanced: false, reason: 'plan_blocked', phase_dir: disk.dir, outstanding_plans: [disk.planName], answered: answered() },
+        };
+    }
+    // #7130: a finished plan means the phase is executing. #6168: unless a finished plan moved the
+    // position forward, a `Status` that means executing or paused is left as written.
+    const movedForward = !claimsLast && current > previous;
+    const summarized = disk.total - disk.openPlans.length;
+    const status = disk.state === 'all_done'
+        ? 'Phase complete — ready for verification'
+        : summarized > 0 ? 'In progress' : null;
+    if (status !== null) {
+        write(written('Status'), 'Status', (raw) => ((disk.state === 'position' && !movedForward && ['executing', 'paused'].includes((0, state_document_cjs_2.normalizeStateStatus)(raw, null)))
+            || !(0, state_document_cjs_1.isStateTemplateDefault)('Status', raw)
+            ? null : status), { fillsEmpty: true });
+    }
+    // The date moves with another line, and an empty one is filled. The reader and writer take either case of the label.
+    write(written('Last Activity'), 'Last Activity', (raw) => ((places.length > 0 || raw === '') && (0, state_document_cjs_1.isStateTemplateDefault)('Last Activity', raw) ? today : null), { fillsEmpty: true });
+    const advanced = disk.state === 'position' && movedForward;
+    let reason = null;
+    if (disk.state === 'all_done')
+        reason = 'last_plan';
+    else if (claimsLast)
+        reason = 'plans_outstanding';
+    else if (!advanced)
+        reason = corrected ? 'position_corrected' : 'position_unchanged';
+    const sectionName = sectionWritten ? ['Current Position'] : [];
     return {
-        content: reassemble(body),
-        updated,
-        data: { advanced: true, previous_plan: currentPlan, current_plan: newPlan, total_plans: totalPlans },
+        content: places.length > 0 ? reassemble(lines.join('\n')) : content,
+        updated: [...new Set(places.map((place) => place.field)), ...sectionName],
+        data: {
+            advanced,
+            ...(reason === null ? {} : { reason }),
+            previous_plan: previous,
+            current_plan: current,
+            total_plans: total,
+            ...(previousTotal === null || previousTotal === total ? {} : { previous_total: previousTotal }),
+            ...(disk.state === 'all_done' ? { status: 'ready_for_verification' } : {}),
+            ...(reason === 'plans_outstanding' ? { phase_dir: disk.dir, outstanding_plans: disk.openPlans } : {}),
+            places,
+            answered: answered(),
+            body_updated: [...named, ...sectionName],
+        },
     };
 }
 /**
@@ -1782,7 +2182,7 @@ function nextPhaseWording(disk) {
         case 'PLANNED':
             return { status: 'Ready to execute', currentPlan: 'Not started', stoppedAt: 'ready to execute' };
         case 'IN_PROGRESS':
-            return { status: 'Ready to execute', currentPlan: String(disk.summaryCount + 1), stoppedAt: 'ready to execute' };
+            return { status: 'In progress', currentPlan: String(disk.summaryCount + 1), stoppedAt: 'ready to execute' };
         case 'EXECUTED':
         case 'NEEDS_REVIEW':
             return {
@@ -1807,12 +2207,10 @@ function nextPhaseWording(disk) {
  */
 function isStatePastPhase(content, phaseNum, sourcePath, convention) {
     const fm = extractFrontmatter(content, sourcePath);
-    const fromFm = fm['current_phase'];
-    let raw = typeof fromFm === 'string' || typeof fromFm === 'number' ? String(fromFm) : null;
-    if (raw === null || raw.trim() === '') {
-        const body = stripFrontmatter(content);
-        raw = (0, state_document_cjs_1.stateExtractField)(body, 'Current Phase') || (0, state_document_cjs_1.stateExtractField)(body, 'Phase') || null;
-    }
+    const body = stripFrontmatter(content);
+    const raw = (0, state_document_cjs_1.stateFieldValue)(fm, body, 'current_phase', 'Current Phase').value ||
+        (0, state_document_cjs_1.stateFieldValue)(fm, body, null, 'Phase').value ||
+        null;
     // `Phase 4` / `phase 4 of 9` name phase 4 as surely as `4 of 9` does.
     let id = null;
     if (raw !== null) {
@@ -2000,7 +2398,10 @@ function completePhaseCore(content, intent, deps) {
         let derivedTotalPhases = null;
         const roadmapContent = deps.roadmapProvider ? deps.roadmapProvider() : null;
         if (roadmapContent) {
-            const derived = (0, phase_lifecycle_cjs_1.deriveProgressFromRoadmap)(roadmapContent, currentMilestone);
+            const table = (0, phase_lifecycle_cjs_1.deriveProgressFromRoadmap)(roadmapContent, currentMilestone, deps.phaseIdConvention);
+            // #7455: a table without a Milestone column also holds shipped rows.
+            const written = table.completedPhases === null ? null : (0, state_document_cjs_2.countsToWrite)(table.completedPhases, table.totalPhases, deps.phasesOnRecord);
+            const derived = written ? { ...table, completedPhases: written.completed, totalPhases: written.total } : table;
             // #4901: completed counters only ratchet up, like the frontmatter twin
             // (applyAuthoritativeProgressSubkeys, completedOnlyRaise). A derivation
             // that lands BELOW the recorded counter read a narrower scope than the
@@ -2017,6 +2418,18 @@ function completePhaseCore(content, intent, deps) {
                     derivedTotalPhases = derived.totalPhases;
             }
         }
+        // #7455: a phase the disk calls complete counts too, ROADMAP row or not.
+        ({ completed: newCompleted, total: derivedTotalPhases } = (0, state_document_cjs_2.raiseToRecord)(newCompleted, derivedTotalPhases, deps.phasesOnRecord));
+        // #7455: a raise never lifts the count above the total; a stored one stays.
+        // The total is the one the body shows (this write does not change that line),
+        // or the record's when it declares more. A shown total the recorded count
+        // already reaches is stale and does not cap; the derived total does.
+        const shownTotal = parseInt((0, state_document_cjs_1.stateExtractField)(body, 'Total Phases') ?? '', 10);
+        const writtenTotal = shownTotal > 0 && !(recordedCompleted >= shownTotal)
+            ? Math.max(shownTotal, deps.phasesOnRecord?.total ?? 0)
+            : derivedTotalPhases ?? 0;
+        if (writtenTotal > 0 && newCompleted > writtenTotal)
+            newCompleted = Math.max(recordedCompleted || 0, writtenTotal);
         // #3057 B9: only mark 'Completed Phases' updated when the text actually
         // changed. `stateReplaceField` returns the full (re-)substituted content
         // whenever the field pattern matches, REGARDLESS of whether newCompleted
@@ -2045,11 +2458,39 @@ function completePhaseCore(content, intent, deps) {
             body = body.replace(/(percent:\s*)\d+/, `$1${newPercent}`);
         }
     }
+    // Deliberate (#6168): the rebuilt document is returned even when `updated` is empty, so a re-run
+    // on non-canonical frontmatter still resyncs it. Returning the input here could drop an edit: the
+    // inline `percent:` rewrite above is not listed in `updated`.
     return { content: reassemble(body), updated };
 }
 // ----------------------------------------------------------------------------
 // plannedPhase — intent implementation (Phase 4)
 // ----------------------------------------------------------------------------
+/**
+ * #7130: does the document say work on `phase` has begun? A Status of `Executing Phase <id>` alone decides, with
+ * both ids compared as written (`3-01` is not `3-02`). Otherwise the Current Position `Phase:` line names the phase
+ * and either the Status is an executing or verifying one, or the line still carries `begin-phase`'s `— EXECUTING`
+ * marker and the `Plan:` line is past the first plan.
+ */
+function phaseWorkHasBegun(body, phase, read) {
+    const status = (0, state_document_cjs_1.stateExtractField)(body, 'Status')?.trim() ?? '';
+    const executingId = /^Executing Phase\s+(\S+)/i.exec(status)?.[1];
+    const planned = statePhaseId(phase, read, String(phase)) ?? String(phase);
+    if (executingId !== undefined)
+        return sameStatePhase(executingId, planned, read);
+    const section = sliceCurrentPositionSection(body);
+    const line = section === null ? undefined : /^Phase:[ \t]*([^\r\n]*)/im.exec(section)?.[1];
+    if (section === null || line === undefined)
+        return false;
+    const id = statePhaseId(line, read, planned);
+    if (id === null || !sameStatePhase(id, planned, read))
+        return false;
+    const token = (0, state_document_cjs_2.normalizeStateStatus)(status, null);
+    if (token === 'executing' || token === 'verifying')
+        return true;
+    const plan = (0, state_document_cjs_1.stateExtractField)(section, 'Plan') ?? (0, state_document_cjs_1.stateExtractField)(section, 'Current Plan') ?? '';
+    return /—\s*EXECUTING\b/i.test(line) && parseInt(plan, 10) > 1;
+}
 /**
  * Apply a `plannedPhase` transition to STATE.md content.
  *
@@ -2079,15 +2520,38 @@ function plannedPhaseCore(content, intent, deps) {
         }
     }
     // #1255: body-field replacements operate on body only.
-    const { existingFm, hasFrontmatter, body: initialBody, reassemble } = beginFrontmatterReassembly(content, deps.sourcePath);
+    const { body: initialBody, reassemble } = beginFrontmatterReassembly(content, deps.sourcePath);
     let body = initialBody;
+    // #6509: another phase is executing, so the planning record must not displace it. The executing phase's Phase /
+    // Plan / Status lines, Total Plans in Phase and frontmatter stay as they are; the planned phase is recorded on an
+    // `Also planned:` line and the kept phase is reported.
+    const executing = executingPhaseOtherThan(body, intent.phaseNumber, deps.phaseRead);
+    if (executing !== null) {
+        const recorded = recordAlsoPlanned(body, intent.phaseNumber, intent.phaseName, intent.planCount, deps.phaseRead);
+        return { content: reassemble(recorded), updated: recorded === body ? [] : ['Also planned'], data: { current_phase_kept: executing } };
+    }
     const statusDefaults = state_document_cjs_2.KNOWN_TEMPLATE_DEFAULTS['Status'];
     const lastActivityDefaults = state_document_cjs_2.KNOWN_TEMPLATE_DEFAULTS['Last Activity'];
-    // Status — template-aware (preserve executor-authored values).
-    const statusAfter = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Status', statusDefaults, 'Ready to execute');
+    // Status — template-aware (preserve executor-authored values). #7130: re-planning a phase whose work has begun
+    // must not record it as only planned. Read before any write below.
+    const plannedStatus = phaseWorkHasBegun(body, intent.phaseNumber, deps.phaseRead) ? 'In progress' : 'Ready to execute';
+    const statusAfter = (0, state_document_cjs_1.stateReplaceFieldIfTemplate)(body, 'Status', statusDefaults, plannedStatus);
     if (statusAfter !== null && statusAfter !== body) {
         body = statusAfter;
         updated.push('Status');
+    }
+    // The header spellings of the pointer move with the `Phase:` line.
+    const numbered = (0, state_document_cjs_1.stateReplaceField)(body, 'Current Phase', String(intent.phaseNumber));
+    if (numbered !== null && numbered !== body) {
+        body = numbered;
+        updated.push('Current Phase');
+    }
+    if (intent.phaseName !== null) {
+        const named = (0, state_document_cjs_1.stateReplaceField)(body, 'Current Phase Name', intent.phaseName);
+        if (named !== null && named !== body) {
+            body = named;
+            updated.push('Current Phase Name');
+        }
     }
     // Total Plans in Phase — system-derived; always replaced when a count is given.
     if (intent.planCount !== null && intent.planCount !== undefined) {
@@ -2104,7 +2568,7 @@ function plannedPhaseCore(content, intent, deps) {
         updated.push('Last Activity');
     }
     // Last Activity Description.
-    const ladResult = (0, state_document_cjs_1.stateReplaceField)(body, 'Last Activity Description', `Phase ${intent.phaseNumber} planning complete — ${intent.planCount || '?'} plans ready`);
+    const ladResult = (0, state_document_cjs_1.stateReplaceField)(body, 'Last Activity Description', `Phase ${intent.phaseNumber} ${exports.PHASE_ACTIVITY.planned} — ${intent.planCount || '?'} plans ready`);
     if (ladResult) {
         body = ladResult;
         updated.push('Last Activity Description');
@@ -2121,38 +2585,171 @@ function plannedPhaseCore(content, intent, deps) {
     // Phase is system-derived, always replaced (Knuth invariant does not apply);
     // Status / Last activity stay template-aware.
     const beforePos = body;
-    // #5369: with no --name the label reuses the curated frontmatter name (when it is a real one), so the
-    // body line and the frontmatter agree on it (the #3834 reassert keeps that name in frontmatter). A
-    // status fragment a pre-fix write left there is never copied back into the name slot.
-    const curatedName = existingFm['current_phase_name'];
-    const labelName = intent.phaseName
-        ?? (typeof curatedName === 'string' && curatedName.trim() !== '' && !phaseIdMod.isPlannedPhaseStatusPhrase(curatedName)
-            ? curatedName.trim()
-            : null);
+    // The label carries the name the caller settled for this phase number, or none.
     body = mutateCurrentPositionForAdvance(body, {
-        phase: `${intent.phaseNumber}${labelName ? ` (${labelName})` : ''} — READY TO EXECUTE`,
-        status: 'Ready to execute',
-        lastActivity: `${today} — Phase ${intent.phaseNumber} planning complete`,
+        phase: `${intent.phaseNumber}${intent.phaseName ? ` (${intent.phaseName})` : ''} — READY TO EXECUTE`,
+        status: plannedStatus,
+        lastActivity: `${today} — Phase ${intent.phaseNumber} ${exports.PHASE_ACTIVITY.planned}`,
     }, statusDefaults, lastActivityDefaults);
     if (body !== beforePos)
         updated.push('Current Position');
-    // #2400 Bug B: sync progress.total_plans to the frontmatter when a plan count
-    // is given. This writes the explicitly-provided count — it is NOT a re-derivation
-    // from disk (#500 RC1 is about deriving from a half-planned snapshot, not about
-    // refusing to write an explicitly-passed argument).
-    if (intent.planCount !== null && intent.planCount !== undefined && hasFrontmatter) {
-        const fmProgress = existingFm['progress'] || {};
-        if (fmProgress['total_plans'] !== intent.planCount) {
-            fmProgress['total_plans'] = intent.planCount;
-            existingFm['progress'] = fmProgress;
-            updated.push('progress.total_plans');
-        }
-    }
+    // #4314: `planCount` is one phase's count, so it never goes into the project-wide
+    // `progress.total_plans`; the disk scan owns that key.
+    // Deliberate (#6168): the rebuilt document is returned even when `updated` is empty, so a re-run
+    // on non-canonical frontmatter still resyncs it.
     return { content: reassemble(body), updated };
 }
 // ----------------------------------------------------------------------------
 // milestoneSwitch — intent implementation (Phase 4)
 // ----------------------------------------------------------------------------
+// #6174: the milestone-switch and milestone-complete resets both replace the
+// whole `## Current Position` body with the four template lines. Anything else
+// an operator kept in that section (`Blocked on:`, `Carry-over:`, ...) used to
+// be deleted silently. These two helpers are the ONE shared treatment of those
+// lines, so the two intents cannot diverge: collect every line the reset does
+// not rewrite before it runs, then re-home it under `## Accumulated Context`.
+/**
+ * The labels the reset itself rewrites in `## Current Position`, lower-cased:
+ * the four template lines (`Phase`, `Plan`, `Status`, `Last activity`) and the
+ * template's `Progress`. The first line outside a fence reading as one of these
+ * is replaced by the reset; nothing else is dropped.
+ */
+const CURRENT_POSITION_RESET_LABELS = ['phase', 'plan', 'status', 'last activity', 'progress'];
+/**
+ * Every label the frontmatter sync may read from the body, lower-cased: each
+ * body label `STATE_FIELD_SCHEMA` declares as a frontmatter source, the labels
+ * `buildStateFrontmatter` (src/state.cts) reads with `stateExtractField`
+ * outside the schema (`Total Phases`, `Total Plans in Phase`, `Progress`) and
+ * the template's `Phase` and `Plan`. A moved line reading as one of these is
+ * written as a list item so the sync cannot read an old-milestone value back.
+ */
+const BODY_FIELD_LABELS = [...new Set([
+        ...Object.values(STATE_FIELD_SCHEMA).flatMap((row) => row.bodySource ?? []),
+        'Total Phases', 'Total Plans in Phase', 'Progress', 'Phase', 'Plan',
+    ].map((label) => label.toLowerCase()))];
+/** The label of `labels` that `line` reads as (as `stateExtractField` reads it), or null. */
+function labelOf(line, labels) {
+    for (const label of labels) {
+        if ((0, state_document_cjs_1.stateExtractField)(line, label) !== null)
+            return label;
+    }
+    return null;
+}
+/**
+ * How many indented lines directly below `lines[i]` wrap its value. Only an
+ * indented line that is neither a list item nor itself a `label:`, `**label:**`
+ * or table row counts: an unindented line below a field, and an indented one
+ * that reads as a field or row of its own, is operator content, and treating it
+ * as the field's continuation would delete it.
+ */
+function wrappedValueLines(lines, inFence, i) {
+    let n = 0;
+    while (i + 1 + n < lines.length && !inFence[i + 1 + n] &&
+        /^[ \t]+\S/.test(lines[i + 1 + n]) && !/^[ \t]*(?:[-*+]|\d+[.)])\s/.test(lines[i + 1 + n]) &&
+        !/^[ \t]+(?:\*\*[^*\n]+:\*\*|[A-Za-z][\w /-]{0,40}:(?:\s|$)|\|)/.test(lines[i + 1 + n]))
+        n++;
+    return n;
+}
+/**
+ * Collect the lines of `## Current Position` the reset does not rewrite, in
+ * order. `reported` holds each as the operator wrote it (the JSON result);
+ * `written` holds what goes under `## Accumulated Context`: a line that still
+ * reads as a field (the sync reads labels body-wide) becomes a list item
+ * (`- Status: ...`) so an old-milestone value cannot return. The first line
+ * outside a fence reading as each reset label is replaced by the reset and
+ * dropped with the indented lines that wrap its value; a later one is operator
+ * content. Blank lines outside a fence are layout; a fenced block moves whole,
+ * and an unclosed one gets a closing delimiter. A line ends at `\n`, `\r\n`, a
+ * lone `\r`, U+2028 or U+2029, the terminators `stateExtractField` reads a line
+ * start after, so a field cannot hide mid-line. Both lists are empty when the
+ * section is absent.
+ */
+function collectNonTemplateCurrentPositionLines(body) {
+    const none = { reported: [], written: [] };
+    const hs = (0, markdown_sectionizer_cjs_1.tokenizeHeadings)(body);
+    const posIdx = hs.findIndex((h) => h.level === 2 && /^current\s+position$/i.test(h.text));
+    if (posIdx === -1)
+        return none;
+    const h = hs[posIdx];
+    const headingLine = body.split('\n')[h.line - 1];
+    const sectionStart = h.offset + headingLine.length + 1;
+    let sectionEnd = body.length;
+    for (let j = posIdx + 1; j < hs.length; j++) {
+        if (STOP_H2_PLUS(hs[j].level)) {
+            sectionEnd = hs[j].offset - 1;
+            break;
+        }
+    }
+    if (sectionStart >= sectionEnd)
+        return none;
+    const lines = body.slice(sectionStart, sectionEnd).split(/\r\n|[\n\r\u2028\u2029]/);
+    const inFence = new Array(lines.length).fill(false);
+    let unclosedFence = '';
+    for (const block of (0, markdown_sectionizer_cjs_1.scanFencedBlocks)(lines)) {
+        const last = block.closeLineIdx === -1 ? lines.length - 1 : block.closeLineIdx;
+        for (let i = block.openLineIdx; i <= last; i++)
+            inFence[i] = true;
+        if (block.closeLineIdx === -1)
+            unclosedFence = block.char.repeat(block.len);
+    }
+    const seen = new Set();
+    const reported = [];
+    const written = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!inFence[i]) {
+            if (line.trim() === '')
+                continue;
+            const resetLabel = labelOf(line, CURRENT_POSITION_RESET_LABELS);
+            if (resetLabel !== null && !seen.has(resetLabel)) {
+                seen.add(resetLabel);
+                i += wrappedValueLines(lines, inFence, i);
+                continue;
+            }
+        }
+        reported.push(line);
+        written.push(labelOf(line, BODY_FIELD_LABELS) === null ? line : `- ${line}`);
+    }
+    if (unclosedFence !== '') {
+        // Blank lines at the end of the section belong to the layout, not the block.
+        while (reported.length > 0 && reported[reported.length - 1].trim() === '') {
+            reported.pop();
+            written.pop();
+        }
+        reported.push(unclosedFence);
+        written.push(unclosedFence);
+    }
+    return { reported, written };
+}
+/**
+ * Insert `lines` directly under the `## Accumulated Context` heading, or
+ * append a new `## Accumulated Context` section when the document has none.
+ * Every existing byte is kept: the moved lines and the newlines around them
+ * are only added. One blank line separates the heading from the moved lines,
+ * and one more separates them from the section's existing content when that
+ * content does not already start with a blank line. Added line endings follow
+ * the document (CRLF when it contains CRLF). No-op for an empty list, so a
+ * transition with nothing to move is unchanged.
+ */
+function placeUnderAccumulatedContext(body, lines) {
+    if (lines.length === 0)
+        return body;
+    const eol = body.includes('\r\n') ? '\r\n' : '\n';
+    const block = lines.map((l) => l + eol).join('');
+    const hs = (0, markdown_sectionizer_cjs_1.tokenizeHeadings)(body);
+    const idx = hs.findIndex((h) => h.level === 2 && /^accumulated\s+context\b/i.test(h.text));
+    if (idx === -1) {
+        const lead = body.endsWith('\n') ? eol : eol + eol;
+        return `${body}${lead}## Accumulated Context${eol}${eol}${block}`;
+    }
+    const h = hs[idx];
+    const headingEnd = h.offset + body.split('\n')[h.line - 1].length + 1;
+    if (headingEnd > body.length)
+        return `${body}${eol}${eol}${block}`;
+    const rest = body.slice(headingEnd);
+    const gap = rest === '' || /^\r?\n/.test(rest) ? '' : eol;
+    return `${body.slice(0, headingEnd)}${eol}${block}${gap}${rest}`;
+}
 /**
  * Apply a `milestoneSwitch` transition to STATE.md content.
  *
@@ -2194,6 +2791,8 @@ function milestoneSwitchCore(content, intent, deps) {
         `Plan: —\n` +
         `Status: Defining requirements\n` +
         `Last activity: ${today} — Milestone ${intent.version} started\n\n`;
+    // #6174: operator lines in the section the reset is about to replace.
+    const moved = collectNonTemplateCurrentPositionLines(body);
     let newBody;
     const hs = (0, markdown_sectionizer_cjs_1.tokenizeHeadings)(body);
     const posIdx = hs.findIndex((h) => h.level === 2 && /^current\s+position$/i.test(h.text));
@@ -2215,8 +2814,14 @@ function milestoneSwitchCore(content, intent, deps) {
         const preface = body.trim().length > 0 ? body : '# Project State\n';
         newBody = `${preface.trimEnd()}\n\n## Current Position\n${resetPositionBody}`;
     }
+    if (moved.written.length > 0) {
+        newBody = placeUnderAccumulatedContext(newBody, moved.written);
+        updated.push('Accumulated Context');
+    }
     // Rebuilt frontmatter — curated fields are intentionally reset (milestone
-    // boundary). gsd_state_version is preserved.
+    // boundary). gsd_state_version is preserved, and so is every key
+    // FIELD_CLASSIFICATION does not know (#6174: a custom `team_owner`); the
+    // classified curated keys are still dropped, as before.
     const fm = {
         gsd_state_version: existingFm['gsd_state_version'] || '1.0',
         milestone: intent.version,
@@ -2232,9 +2837,35 @@ function milestoneSwitchCore(content, intent, deps) {
             percent: 0,
         },
     };
-    const yamlStr = reconstructFrontmatter(fm);
-    const assembled = `---\n${yamlStr}\n---\n\n${newBody.replace(/^\n+/, '')}`;
-    return { content: assembled, updated };
+    for (const [key, value] of Object.entries(existingFm)) {
+        if (!Object.prototype.hasOwnProperty.call(fm, key) && getFieldClassification(key) === null) {
+            // defineProperty, not `fm[key] =`: a `__proto__` key must be data, not a prototype swap.
+            Object.defineProperty(fm, key, { value, enumerable: true, writable: true, configurable: true });
+        }
+    }
+    // Splice, not rebuild: a key the switch carries keeps its original lines
+    // byte for byte, so its full-line and inline comments survive (#6174), and
+    // only the reset keys are regenerated. When the splice refuses (a block it
+    // cannot match key for key), rebuild as before, carrying the full-line
+    // comments of the kept keys over to the fresh object. An unparseable block
+    // is not rebuilt: that refusal propagates and STATE.md stays as it was.
+    let fmBlock;
+    try {
+        const spliced = spliceFrontmatter(content, fm);
+        fmBlock = frontmatterBlock(spliced)?.block ?? `---\n${reconstructFrontmatter(fm)}\n---`;
+    }
+    catch (err) {
+        if (!isFrontmatterWriteRefusal(err) || err.code === 'FRONTMATTER_UNPARSEABLE')
+            throw err;
+        propagateCommentChannel(existingFm, fm);
+        fmBlock = `---\n${reconstructFrontmatter(fm)}\n---`;
+    }
+    // One line ending across the seam: the document's, for the block and the gap alike.
+    const eol = content.includes('\r\n') ? '\r\n' : '\n';
+    const assembled = `${fmBlock.replace(/\r?\n/g, eol)}${eol}${eol}${newBody.replace(/^\n+/, '')}`;
+    return moved.reported.length > 0
+        ? { content: assembled, updated, data: { moved_current_position_lines: moved.reported } }
+        : { content: assembled, updated };
 }
 // ----------------------------------------------------------------------------
 // milestoneComplete — intent implementation (Phase 5)
@@ -2333,6 +2964,12 @@ function milestoneCompleteCore(content, intent, deps) {
     // #1255: body-field replacements operate on body only.
     const { body: initialBody, reassemble } = beginFrontmatterReassembly(content, deps.sourcePath);
     let body = initialBody;
+    // #6174: operator lines in the section the reset is about to replace, read
+    // BEFORE the field replacements below: their first-match `Status:` /
+    // `Last activity:` rewrite is not fence-aware, so a fenced example above the
+    // live line would be the one edited, and the two intents would move
+    // different text for the same input.
+    const moved = collectNonTemplateCurrentPositionLines(body);
     // Status — `<version> milestone complete`.
     const statusAfter = (0, state_document_cjs_1.stateReplaceFieldWithFallback)(body, 'Status', null, `${version} milestone complete`);
     if (statusAfter !== body) {
@@ -2365,6 +3002,10 @@ function milestoneCompleteCore(content, intent, deps) {
         body = `${body.trimEnd()}\n\n## Current Position\n${closedPositionBody}`;
     }
     updated.push('Current Position');
+    if (moved.written.length > 0) {
+        body = placeUnderAccumulatedContext(body, moved.written);
+        updated.push('Accumulated Context');
+    }
     // ## Operator Next Steps — normalize stale tails that can persist after close.
     const operatorReset = resetSectionVerbatim(body, (h) => h.level === 2 && /^operator\s+next\s+steps$/i.test(h.text), `\n- Start the next milestone with ${intent.nextMilestoneCommand}\n\n`);
     if (operatorReset !== null) {
@@ -2374,7 +3015,43 @@ function milestoneCompleteCore(content, intent, deps) {
         body = `${body.trimEnd()}\n\n## Operator Next Steps\n\n- Start the next milestone with ${intent.nextMilestoneCommand}\n`;
     }
     updated.push('Operator Next Steps');
-    return { content: reassemble(body), updated };
+    return moved.reported.length > 0
+        ? { content: reassemble(body), updated, data: { moved_current_position_lines: moved.reported } }
+        : { content: reassemble(body), updated };
+}
+/**
+ * The value on the very line `stateReplaceField` would rewrite, or null when it
+ * would rewrite nothing. Found by replacing it with a marker, so the read cannot
+ * pick a different line than the write (#6922).
+ */
+function stateReplacedFieldValue(content, field) {
+    // Frontmatter is never the line written, so it is never the line read.
+    const body = stripFrontmatter(content);
+    const probe = (0, state_document_cjs_1.stateReplaceField)(body, field, '\u0000');
+    if (probe === null)
+        return null;
+    let start = 0;
+    while (start < body.length && body[start] === probe[start])
+        start++;
+    let tail = 0;
+    while (tail < body.length - start && body[body.length - 1 - tail] === probe[probe.length - 1 - tail])
+        tail++;
+    return body.slice(start, body.length - tail).trim();
+}
+/**
+ * #6922: the `Last Activity` line holds the date and the description, so a bare
+ * date written to it keeps the description. Shared by `patch` and `update`.
+ * A time belongs to the old date and is dropped. The separator is written as the
+ * spaced form the description readers split on, an en dash as an em dash; a
+ * plain hyphen separates only when spaced.
+ */
+function keepActivityDescription(body, field, value) {
+    const date = value.trim();
+    if (field.toLowerCase() !== 'last activity' || (0, state_document_cjs_1.leadingCalendarDate)(date) !== date)
+        return value;
+    const kept = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?(?:Z| UTC)?)?(?:\s*([—–]{1,2})\s*|\s+(-{1,2})\s+)(\S.*)$/
+        .exec(stateReplacedFieldValue(body, field) ?? '');
+    return kept ? `${date} ${(kept[1] ?? kept[2]).replace('–', '—')} ${kept[3]}` : value;
 }
 // ----------------------------------------------------------------------------
 // patch — intent implementation (Phase 6)
@@ -2442,7 +3119,11 @@ function patchCore(content, intent) {
     const fm = { ...existingFm };
     const updated = [];
     const failed = [];
+    // #6922: the value each field really got, which is what the adapter compares
+    // with the persisted line — it can be longer than the requested one.
+    const written = {};
     for (const [field, value] of Object.entries(intent.patches)) {
+        written[field] = value;
         // Body-first: a key that resolves against a body field is the
         // legitimate, documented case (display-cased body fields — Status,
         // Current Plan, Phase — are never frontmatter keys) and wins
@@ -2463,7 +3144,8 @@ function patchCore(content, intent) {
             replaced = inSession !== body || sessionSourceExists(body, sessionWriteLabels) ? inSession : null;
         }
         else {
-            replaced = (0, state_document_cjs_1.stateReplaceField)(body, field, value);
+            written[field] = keepActivityDescription(body, field, value);
+            replaced = (0, state_document_cjs_1.stateReplaceField)(body, field, written[field]);
         }
         if (replaced !== null) {
             body = replaced;
@@ -2493,14 +3175,14 @@ function patchCore(content, intent) {
         // formatting), which would falsely defeat `readModifyWriteStateMd`'s
         // #948 no-op write guard for every patch that updates nothing, not just
         // a frontmatter-shaped one.
-        return { content, updated, data: { updated, failed } };
+        return { content, updated, data: { updated, failed, written } };
     }
     const result = hasFrontmatter
         ? `---\n${reconstructFrontmatter(fm)}\n---\n\n${body}`
         : unparseableFm
             ? `${fmPrefix}${body}`
             : body;
-    return { content: result, updated, data: { updated, failed } };
+    return { content: result, updated, data: { updated, failed, written } };
 }
 // ----------------------------------------------------------------------------
 // update — intent implementation (Phase 7)
@@ -2529,6 +3211,7 @@ function updateCore(content, intent) {
     // rule for the other writer; this one had not adopted it.
     const sessionWriteLabels = sessionLabelsForBodyField(intent.field);
     let result;
+    let written = intent.value;
     if (sessionWriteLabels) {
         // Replace-only by contract: the session writer never inserts a missing field.
         const replaced = (0, state_document_cjs_1.stateReplaceFieldInSession)(body, sessionWriteLabels.primary, sessionWriteLabels.fallback, intent.value);
@@ -2536,7 +3219,8 @@ function updateCore(content, intent) {
         result = replaced !== body || sessionSourceExists(body, sessionWriteLabels) ? replaced : null;
     }
     else {
-        result = (0, state_document_cjs_1.stateReplaceField)(body, intent.field, intent.value);
+        written = keepActivityDescription(body, intent.field, intent.value);
+        result = (0, state_document_cjs_1.stateReplaceField)(body, intent.field, written);
     }
     if (result === null) {
         // #3699 case D — the frontmatter fallback.
@@ -2585,10 +3269,10 @@ function updateCore(content, intent) {
         return { content, updated: [], data: { updated: false } };
     }
     const reassembled = reassemble(result);
-    return { content: reassembled, updated: [intent.field], data: { updated: true } };
+    return { content: reassembled, updated: [intent.field], data: { updated: true, written } };
 }
 // Stop predicate for prune section slicing: a level-2 OR level-3 heading ends
-// the section (mirrors state.cts STOP_H2_H3 — Decisions / Recently Completed /
+// the section (Decisions / Recently Completed /
 // Blockers / Performance Metrics live at H2 or H3).
 const STOP_H2_H3 = (lv) => lv === 2 || lv === 3;
 /**
@@ -2852,9 +3536,8 @@ function reconcileCurrentPosition(content, timestamp, log, sourcePath) {
     // by other transitions (beginPhase / completePhase) and reconstructed from
     // total-phase counts; rebuild reconciles only the `**Current Phase:**` body
     // field that frontmatter is the canonical source for.
-    const fmPhase = fm.current_phase;
-    if (typeof fmPhase === 'string' || typeof fmPhase === 'number') {
-        const canonicalPhase = String(fmPhase);
+    const canonicalPhase = (0, state_document_cjs_1.stateFieldValue)(fm, '', 'current_phase', null).value;
+    if (canonicalPhase !== null) {
         const existing = (0, state_document_cjs_1.stateExtractField)(modified, 'Current Phase');
         if (existing !== null && existing !== canonicalPhase) {
             const replaced = (0, state_document_cjs_1.stateReplaceField)(modified, 'Current Phase', canonicalPhase);

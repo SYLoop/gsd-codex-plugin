@@ -9,6 +9,7 @@ const { routeCjsCommandFamily } = cjsCommandRouterAdapter;
 function routeEvalCommand({ evalMod, args, cwd, raw, error }) {
     routeCjsCommandFamily({
         args,
+        cwd,
         subcommands: command_aliases_cjs_1.EVAL_SUBCOMMANDS,
         unsupported: {},
         error,

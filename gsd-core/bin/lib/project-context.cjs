@@ -24,10 +24,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.walkUpForPlanning = walkUpForPlanning;
 exports.parseGitConfig = parseGitConfig;
+exports.gitCanMoveProjectFolder = gitCanMoveProjectFolder;
 exports.readGitLayout = readGitLayout;
+exports.probeGitTopLevel = probeGitTopLevel;
+exports.readOwnGitEntry = readOwnGitEntry;
+exports.hasGitEntry = hasGitEntry;
+exports.probeOwnRepository = probeOwnRepository;
+exports.probeGitDirs = probeGitDirs;
 exports.resolveProjectContext = resolveProjectContext;
-exports.contextForRoot = contextForRoot;
-exports.legacyDispatchCwd = legacyDispatchCwd;
 exports.requirePlanningArtifactPath = requirePlanningArtifactPath;
 exports.requireProjectContext = requireProjectContext;
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -39,6 +43,8 @@ const configFileReadMod = require("./config-file-read.cjs");
 const worktreeSafetyMod = require("./worktree-safety.cjs");
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const security_cjs_1 = require("./security.cjs");
+const read_only_git_env_cjs_1 = require("./read-only-git-env.cjs");
+const git_info_exclude_cjs_1 = require("./git-info-exclude.cjs");
 const { readConfigFileBounded } = configFileReadMod;
 const { DEFAULT_GIT_TIMEOUT_MS, parseWorktreeEntries } = worktreeSafetyMod;
 const FIND_PROJECT_ROOT_MAX_DEPTH = 10;
@@ -678,6 +684,56 @@ function ownedByThisUser(...paths) {
 function okFacts(worktreeRoot, repoRoot, gitCommonDir) {
     return { worktreeRoot, repoRoot, gitCommonDir, reason: 'ok', degraded: false, warnings: [] };
 }
+/** The git dir that a `.git` file names, as written, or null when the file cannot be read as a pointer. */
+function readGitPointer(dotGit) {
+    const pointer = readSmallFile(dotGit, GIT_POINTER_MAX_BYTES);
+    return pointer === null ? null : (/^gitdir: (.+?)\r?\n?$/.exec(pointer)?.[1] ?? null);
+}
+/** `lstat`, with null for an entry that is not there. Every other failure throws. */
+function lstatIfThere(p) {
+    try {
+        return node_fs_1.default.lstatSync(p);
+    }
+    catch (e) {
+        if (e.code === 'ENOENT')
+            return null;
+        throw e;
+    }
+}
+/**
+ * For a caller that got no answer from git: can git, when it answers, give `start` a main checkout that is another
+ * folder? Only a linked worktree has one, so the nearest repository at or above `start` must be read. A submodule
+ * and a `--separate-git-dir` checkout have a `.git` file too, but their git dir is their common dir (no
+ * `commondir`), and `readGitFacts` keeps their project folder. What cannot be read counts as yes.
+ */
+function gitCanMoveProjectFolder(start) {
+    try {
+        // git runs in the real folder, so the folders above are those of the real path.
+        for (let dir = node_fs_1.default.realpathSync.native(start);; dir = node_path_1.default.dirname(dir)) {
+            const dotGit = node_path_1.default.join(dir, '.git');
+            const entry = lstatIfThere(dotGit);
+            if (entry?.isDirectory()) {
+                if (lstatIfThere(node_path_1.default.join(dotGit, 'commondir')) !== null)
+                    return true;
+                // git passes over a `.git` folder that it does not accept, and looks further up.
+                if (isGitDir(dotGit))
+                    return false;
+            }
+            else if (entry !== null) {
+                const named = entry.isFile() ? readGitPointer(dotGit) : null;
+                if (named === null)
+                    return true;
+                const gitDir = node_path_1.default.resolve(dir, named);
+                return !isGitDir(gitDir) || lstatIfThere(node_path_1.default.join(gitDir, 'commondir')) !== null;
+            }
+            if (node_path_1.default.dirname(dir) === dir)
+                return false;
+        }
+    }
+    catch {
+        return true;
+    }
+}
 /** `dir` (real) holds a `.git` entry: the facts, or null for a layout left to git. */
 function layoutAt(start, realStart, dir, dotGit, entry) {
     if (entry.isDirectory()) {
@@ -692,11 +748,10 @@ function layoutAt(start, realStart, dir, dotGit, entry) {
     }
     if (!entry.isFile())
         return null; // a symlink, or something that is not a git entry
-    const pointer = readSmallFile(dotGit, GIT_POINTER_MAX_BYTES);
-    const named = pointer === null ? null : /^gitdir: (.+?)\r?\n?$/.exec(pointer);
+    const named = readGitPointer(dotGit);
     if (named === null)
         return null;
-    const gitDir = node_path_1.default.resolve(dir, named[1]);
+    const gitDir = node_path_1.default.resolve(dir, named);
     // git reports these paths with links resolved. Where that would differ from
     // the path as written, the spelling is git's to choose.
     if (!isRealPath(gitDir) || !isGitDir(gitDir))
@@ -705,7 +760,7 @@ function layoutAt(start, realStart, dir, dotGit, entry) {
     if (commonText === null) {
         // No commondir: a separate git dir (`git init --separate-git-dir`). A
         // submodule has the same shape plus `core.worktree`, which leaves it to git.
-        if (lstatOrNull(node_path_1.default.join(gitDir, 'commondir')) !== null || !node_path_1.default.isAbsolute(named[1]))
+        if (lstatOrNull(node_path_1.default.join(gitDir, 'commondir')) !== null || !node_path_1.default.isAbsolute(named))
             return null;
         if (!configKeepsLayout(gitDir) || !ownedByThisUser(dir, dotGit, gitDir))
             return null;
@@ -753,6 +808,8 @@ function sameRealPath(a, b) {
  */
 function readGitLayout(start) {
     for (const name of GIT_DISCOVERY_ENV) {
+        if (name === 'GIT_CONFIG_COUNT' && (0, read_only_git_env_cjs_1.onlyBareRepositoryConfig)(process.env))
+            continue;
         if (process.env[name] !== undefined && process.env[name] !== '')
             return null;
     }
@@ -798,7 +855,93 @@ function readGitLayout(start) {
     }
     return null;
 }
-function readGitFacts(start, execGit) {
+function probeOpts(dir, opts) {
+    return opts?.timeout === undefined ? { cwd: dir } : { cwd: dir, timeout: opts.timeout };
+}
+/** `git rev-parse --show-toplevel` in `dir`: the top level of the work tree that owns `dir`. */
+function probeGitTopLevel(dir, runner, opts) {
+    return runner([...(opts?.leading ?? []), 'rev-parse', ...(opts?.queries ?? []), '--show-toplevel'], probeOpts(dir, opts));
+}
+/**
+ * `found` is a `.git` file (a submodule or linked worktree), or a `.git` folder (or a link to one)
+ * that holds a `HEAD` entry. git passes over a `.git` folder without one, so that is `none`, as is a
+ * missing path (ENOENT, ENOTDIR). Any other error is `unreadable`: git can pass over such an entry
+ * and answer from a parent, so no caller may ask it.
+ *
+ * `gate-evidence` cannot be imported here: it imports this module.
+ */
+function readOwnGitEntry(dir) {
+    const dotGit = node_path_1.default.join(dir, '.git');
+    try {
+        if (!node_fs_1.default.statSync(dotGit).isFile())
+            node_fs_1.default.lstatSync(node_path_1.default.join(dotGit, 'HEAD'));
+        return { kind: 'found' };
+    }
+    catch (error) {
+        const { code, message } = error;
+        if (code === 'ENOENT' || code === 'ENOTDIR')
+            return { kind: 'none' };
+        return { kind: 'unreadable', reason: code ?? message };
+    }
+}
+/**
+ * #8113: the rule of a folder list: is a `.git` entry there? It is when `readOwnGitEntry` finds one,
+ * or cannot read one that is there. A folder that cannot be entered shows none.
+ * configuration.cts holds a copy of this rule.
+ */
+function hasGitEntry(dir) {
+    const entry = readOwnGitEntry(dir);
+    if (entry.kind !== 'unreadable')
+        return entry.kind === 'found';
+    try {
+        node_fs_1.default.lstatSync(node_path_1.default.join(dir, '.git'));
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * #8113: is `dir` a repository of its own? A `planning.sub_repos` folder must be one before git
+ * runs there for it. It needs its own `.git` entry, git must answer from that entry
+ * (`safe.bareRepository=explicit`), and the top level that git reports must be `dir` itself.
+ */
+function probeOwnRepository(dir, runner, opts) {
+    const entry = readOwnGitEntry(dir);
+    if (entry.kind === 'none')
+        return { kind: 'no-entry' };
+    if (entry.kind === 'unreadable')
+        return entry;
+    const result = probeGitTopLevel(dir, runner, { ...opts, leading: [...git_info_exclude_cjs_1.NO_PLANTED_REPOSITORY, ...(opts?.leading ?? [])] });
+    if (result.exitCode !== 0)
+        return { kind: 'no-answer', result };
+    // `.native` (in `sameRealPath`) expands Windows 8.3 short names the way git's long-form path does.
+    return { kind: sameRealPath(result.stdout, dir) ? 'own' : 'other-top-level', topLevel: result.stdout };
+}
+/** `git rev-parse --git-dir --git-common-dir` in `dir`: stdout is the two paths, one per line. */
+function probeGitDirs(dir, runner, opts) {
+    return runner([...(opts?.leading ?? []), 'rev-parse', '--git-dir', '--git-common-dir'], probeOpts(dir, opts));
+}
+/**
+ * #6919: git runs in the physical directory, so a relative path it prints is relative to that, not to
+ * a start that is itself a symlink to a nested directory. Same question as the check on `start`,
+ * asked again from the real start. Returns the common dir resolved from the real start when the two
+ * dirs are one there; null when they are not, or the start has no other spelling or cannot be resolved.
+ */
+function commonDirFromPhysicalStart(start, gitDirText, commonText, realpath) {
+    let physical;
+    try {
+        physical = realpath(start);
+    }
+    catch {
+        return null;
+    }
+    if (physical === start)
+        return null;
+    const commonDir = node_path_1.default.resolve(physical, commonText);
+    return sameCheckout(node_path_1.default.resolve(physical, gitDirText), commonDir, realpath) ? commonDir : null;
+}
+function readGitFacts(start, execGit, realpath) {
     const run = (args) => {
         try {
             return execGit(args, { cwd: start, timeout: DEFAULT_GIT_TIMEOUT_MS });
@@ -827,10 +970,17 @@ function readGitFacts(start, execGit) {
         return lexicalFacts(start, 'not_git_repo', false, []);
     const worktreeRoot = node_path_1.default.resolve(start, topText);
     const gitCommonDir = commonText !== '' ? node_path_1.default.resolve(start, commonText) : null;
-    const linked = gitDirText !== '' && gitCommonDir !== null && node_path_1.default.resolve(start, gitDirText) !== gitCommonDir;
+    // #6919: git prints --git-dir and --git-common-dir in different spellings for one `.git`.
+    // After path.resolve the strings still differ when the start directory is not in git's own
+    // spelling (an 8.3 short name or a symlinked alias), so linked is decided by directory
+    // identity through the resolver's realpath seam, not by comparing the strings.
+    const linkedFromStart = gitDirText !== '' && gitCommonDir !== null
+        && !sameCheckout(node_path_1.default.resolve(start, gitDirText), gitCommonDir, realpath);
+    const physicalCommonDir = linkedFromStart ? commonDirFromPhysicalStart(start, gitDirText, commonText, realpath) : null;
+    const linked = linkedFromStart && physicalCommonDir === null;
     // A main checkout is its own repo root: no second git process.
     if (!linked) {
-        return { worktreeRoot, repoRoot: worktreeRoot, gitCommonDir, reason: 'ok', degraded: false, warnings: [] };
+        return { worktreeRoot, repoRoot: worktreeRoot, gitCommonDir: physicalCommonDir ?? gitCommonDir, reason: 'ok', degraded: false, warnings: [] };
     }
     const listed = run(['worktree', 'list', '--porcelain']);
     if (listed.timedOut)
@@ -867,7 +1017,7 @@ function resolveProjectContext(startDir, opts = {}) {
     // the reader does not recognise goes to git, as every layout did before.
     const fromFilesystem = layoutReader(start);
     const layout = fromFilesystem === null ? 'git' : 'filesystem';
-    const facts = fromFilesystem ?? readGitFacts(start, execGit);
+    const facts = fromFilesystem ?? readGitFacts(start, execGit, realpath);
     const isLinkedWorktree = !sameCheckout(facts.worktreeRoot, facts.repoRoot, realpath);
     let projectRoot = start;
     let source = 'none';
@@ -913,41 +1063,6 @@ function resolveProjectContext(startDir, opts = {}) {
         isLinkedWorktree,
         provenance,
     });
-}
-/**
- * #6932 (2c-3 program of #6898): the ProjectContext whose `projectRoot` is `path.resolve(root)`, with no walk up to
- * an ancestor `.planning` and no main-checkout fallback. A caller in a subsystem that has not converted yet still
- * holds a string root that the old code used as that directory; this hands it to a converted function without
- * changing which directory is read. The root must be a string. An empty string names the working directory, as it
- * did when it was joined onto paths (`path.join('', '.planning')` is `.planning`), so it is passed as `.` rather
- * than falling through to the ancestor walk, which `resolveProjectContext` does for a falsy `explicit`.
- * Transitional: each later tranche passes its own `ctx` instead, and #6898 deletes this.
- */
-function contextForRoot(root) {
-    if (typeof root !== 'string') {
-        throw new TypeError(`contextForRoot: a project root string is required; got ${root === null ? 'null' : typeof root}`);
-    }
-    return resolveProjectContext(root, { explicit: root === '' ? '.' : root });
-}
-/**
- * Transitional cwd for SKIP_ROOT_RESOLUTION commands and the workstream
- * resolution input (Phase 2 deletes this as it migrates skip commands to named
- * fields). Equivalent to the retired `resolveMainWorktreeCwd` remap for
- * non-bare, non-submodule layouts; for bare-main and submodule layouts it uses
- * the first non-bare `git worktree list` entry (the old `dirname(git-common-dir)`
- * pointed at a non-checkout there). The remap: the start
- * directory when it owns `.planning/`; otherwise, inside a linked worktree,
- * that worktree's top level when it owns `.planning/`, else the main checkout;
- * outside a linked worktree the start directory unchanged.
- */
-function legacyDispatchCwd(ctx, startDir) {
-    if (node_fs_1.default.existsSync(node_path_1.default.join(startDir, '.planning')))
-        return startDir;
-    if (!ctx.isLinkedWorktree)
-        return startDir;
-    if (node_fs_1.default.existsSync(node_path_1.default.join(ctx.worktreeRoot, '.planning')))
-        return ctx.worktreeRoot;
-    return ctx.repoRoot;
 }
 /** `candidate` relative to `root` when it sits strictly inside it, else null. A child named `..x` is inside. */
 function relativeInside(root, candidate) {

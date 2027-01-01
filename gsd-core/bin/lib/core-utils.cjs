@@ -53,6 +53,7 @@ const shellCommandProjection = require("./shell-command-projection.cjs");
 // header), so importing it here directly cannot introduce a cycle.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningScopeMod = require("./planning-scope.cjs");
+const project_context_cjs_1 = require("./project-context.cjs");
 const { SCOPE } = planningScopeMod;
 // ─── Line-ending normalization ─────────────────────────────────────────────────
 /**
@@ -116,7 +117,9 @@ function toPosixPath(p) {
  * Returns a sorted array of directory names that have their own `.git`.
  * Excludes hidden directories and node_modules.
  */
-function detectSubRepos(cwd) {
+function detectSubRepos(ctx) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'detectSubRepos');
+    const cwd = ctx.projectRoot;
     const results = [];
     try {
         const entries = node_fs_1.default.readdirSync(cwd, { withFileTypes: true });
@@ -125,13 +128,9 @@ function detectSubRepos(cwd) {
                 continue;
             if (entry.name.startsWith('.') || entry.name === 'node_modules')
                 continue;
-            const gitPath = node_path_1.default.join(cwd, entry.name, '.git');
-            try {
-                if (node_fs_1.default.existsSync(gitPath)) {
-                    results.push(entry.name);
-                }
-            }
-            catch { /* ignore */ }
+            // #8113: `hasGitEntry` is the rule. configuration.cts holds a copy of it.
+            if ((0, project_context_cjs_1.hasGitEntry)(node_path_1.default.join(cwd, entry.name)))
+                results.push(entry.name);
         }
     }
     catch { /* ignore */ }
@@ -173,7 +172,9 @@ function extractOneLinerFromBody(content) {
     return null;
 }
 // ─── Misc utilities ───────────────────────────────────────────────────────────
-function pathExistsInternal(cwd, targetPath) {
+function pathExistsInternal(ctx, targetPath) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'pathExistsInternal');
+    const cwd = ctx.projectRoot;
     const fullPath = node_path_1.default.isAbsolute(targetPath) ? targetPath : node_path_1.default.join(cwd, targetPath);
     try {
         node_fs_1.default.statSync(fullPath);
@@ -338,14 +339,26 @@ function getPhaseFileStats(phaseDir) {
     };
 }
 /**
- * Read immediate child directories from a path.
+ * #7521: the name prefix of what `phase remove` has not finished with, in `.planning/` or `phases/`.
+ * `phase remove` refuses while one is there, and `validate health` reports it (W034).
+ */
+const UNFINISHED_REMOVAL_PREFIX = '.removing-';
+/**
+ * #7521: whether a name under `phases/` is something `phase remove` set aside, finished (`.removed-`)
+ * or not. No reader of phase folders takes one for a phase.
+ */
+function isRemovalLeftover(name) {
+    return name.startsWith(UNFINISHED_REMOVAL_PREFIX) || name.startsWith('.removed-');
+}
+/**
+ * Read immediate child directories from a path, without what `phase remove` set aside.
  * Returns [] if the path doesn't exist or can't be read.
  * Pass sort=true to apply comparePhaseNum ordering.
  */
 function readSubdirectories(dirPath, sort = false) {
     try {
         const entries = node_fs_1.default.readdirSync(dirPath, { withFileTypes: true });
-        const dirs = entries.filter(e => e.isDirectory()).map(e => e.name);
+        const dirs = entries.filter(e => e.isDirectory() && !isRemovalLeftover(e.name)).map(e => e.name);
         return sort ? dirs.sort((a, b) => phaseIdModule.comparePhaseNum(a, b)) : dirs;
     }
     catch {
@@ -573,6 +586,8 @@ module.exports = {
     transliterateForSlug,
     getPhaseFileStats,
     readSubdirectories,
+    UNFINISHED_REMOVAL_PREFIX,
+    isRemovalLeftover,
     timeAgo,
     extractCanonicalPlanId,
     countMatchedSummaries,

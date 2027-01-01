@@ -2,7 +2,9 @@
 /**
  * Capability trust gate — ADR-1244 Phase 4 (Decision D5 + the compatibility half of D6), extended
  * by ADR-2782 Phase 3 (#2796) with a FOURTH executable-surface class (the reviewer lane), and by
- * ADR-2363 Phase 1 (#3248) with a FIFTH, NON-executable class: the instruction surface.
+ * ADR-2363 Phase 1 (#3248) with a FIFTH, NON-executable class: the instruction surface. #7971
+ * added two more executable classes: the gate command (a `check.predicate` of a kind that runs a
+ * command) and the task content resolver.
  *
  * PURE module. It computes *what* a capability would do and *whether* policy allows it; it
  * never mutates the filesystem and never performs I/O beyond reading staged files to confirm
@@ -10,7 +12,10 @@
  * caller — GSD has no interactive-prompt layer in lib (the runtime/CLI edge owns that), so the
  * gate stays testable and side-effect-free. See docs/explanation/capability-trust-model.md.
  *
- * LEAF MODULE — imports ONLY: node:fs, node:path, and ./semver-compare.cjs.
+ * LEAF MODULE — imports ONLY: node:fs, node:path, ./semver-compare.cjs,
+ * ./gate-predicate-evaluator.cjs (the owner of the list of command predicate kinds),
+ * ./review-lane-invocation.cjs (the owner of the request URL of a reviewer lane) and
+ * ./capability-validator.cjs (the owner of the field names of a reviewer lane).
  *
  * ADR-2782 D5 (#2796): a `reviewer` lane is piped the plan text, requirements, research findings
  * and CONTEXT.md decisions, then its output is read back into REVIEWS.md — making it an executable
@@ -25,7 +30,7 @@
  * ADR-2363 D5 (#3248): a capability's declared `skills` are INSTRUCTION surfaces — their bodies are
  * copied verbatim into the user's agent instruction context, so their reach is bounded only by what
  * the agent will do when told. They are disclosed BY NAME and never content-scanned (D2 —
- * Kerckhoffs: a shipped rule set is readable by the adversary who installs it). Unlike the four
+ * Kerckhoffs: a shipped rule set is readable by the adversary who installs it). Unlike the
  * executable classes they never set `hasExecutable` (D3) and never enter `disclosureSignature` (D4):
  * folding them in would perturb the stored signature of every already-consented skill-bearing
  * capability and fire a spurious re-consent on its next upgrade — the harm ADR-2782 D4 rule 5
@@ -39,8 +44,10 @@
  *
  * Exports:
  *   RESERVED_NAMESPACES               — id prefixes third parties may not claim
- *   discloseExecutableSurfaces(...)   — enumerate the four executable classes + instruction surfaces
+ *   discloseExecutableSurfaces(...)   — enumerate the executable classes + instruction surfaces
  *   collectReviewerLaneSurfaces(...)  — the reviewer-lane collector, independently testable
+ *   collectGateCommandSurfaces(...)   — the gate-command collector
+ *   collectTaskResolverSurfaces(...)  — the task-content-resolver collector
  *   collectInstructionSurfaces(...)   — the instruction-surface collector, independently testable
  *   checkReservedNamespace(id)        — is this id in a reserved namespace?
  *   evaluateSourceAllowed(parsed,...) — strictKnownRegistries enforcement
@@ -59,6 +66,12 @@ const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const semverMod = require('./semver-compare.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7971
+const predicateMod = require('./gate-predicate-evaluator.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7971
+const laneMod = require('./review-lane-invocation.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7971
+const validatorMod = require('./capability-validator.cjs');
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -81,7 +94,7 @@ const EGRESS_PAYLOAD_CLASSES = ['plan text', 'requirements', 'research findings'
  * not resolve the declared `hostConfigKey`. Deliberately NOT part of `disclosureSignature`'s input
  * (see the lane signature line) — only the human-facing surface carries it.
  */
-const UNRESOLVED_HOST_MARKER = '(unresolved — no host resolver was supplied at disclosure time)';
+const UNRESOLVED_HOST_MARKER = '(unresolved — GSD has no configured value to show)';
 /**
  * Loopback hostnames recognized LITERALLY, never by substring (an evil host must not spoof this,
  * e.g. `notlocalhost.example`). D5: localhost is not "safe by default" — it is disclosed and
@@ -379,6 +392,113 @@ function collectMcpSurfaces(manifest) {
     return mcpServers;
 }
 /**
+ * #7971: each host that the manifest alone can give a run for `key`: the default of the entry `key`,
+ * the text that the default of an entry above `key` holds at the rest of the path, and `defaultHost`.
+ * No rule of the configuration loader is applied here, so the list can hold a host that a run does
+ * not use.
+ */
+function collectHostCandidates(manifest, key, defaultHost) {
+    return safeCollect(() => {
+        const found = [];
+        const declared = manifest['config'];
+        const parts = key && typeof declared === 'object' && declared !== null ? key.split('.') : [];
+        // The entries at or above the key, longest first. The search goes over the declared names, so its
+        // cost does not grow with the square of the key length.
+        const above = parts.length === 0 ? [] : Object.keys(declared)
+            .filter((name) => name === key || key.startsWith(`${name}.`))
+            .sort((a, b) => b.length - a.length);
+        for (const entry of above) {
+            const length = entry === key ? parts.length : entry.split('.').length;
+            let value = declared?.[entry]?.default;
+            for (let at = length; at < parts.length && typeof value === 'object' && value !== null; at += 1) {
+                value = Object.prototype.hasOwnProperty.call(value, parts[at])
+                    ? value[parts[at]]
+                    : undefined;
+            }
+            if (typeof value === 'string' && value)
+                found.push({ value, entry });
+        }
+        if (defaultHost)
+            found.push({ value: defaultHost });
+        return found;
+    }, []);
+}
+/** #7971: the shown form of the host that `key` names, for the invoke and for a separate probe. */
+function showHost(key, resolveHost) {
+    let answer;
+    try {
+        answer = resolveHost?.(key);
+    }
+    catch {
+        answer = undefined;
+    }
+    const detail = typeof answer === 'object' && answer !== null ? answer : null;
+    const resolved = detail ? detail.host : answer;
+    const resolvedHost = typeof resolved === 'string' && resolved ? resolved : UNRESOLVED_HOST_MARKER;
+    const hostNote = asString(detail?.note);
+    const hostNoteCode = asString(detail?.noteCode);
+    return {
+        resolvedHost,
+        ...(hostNote ? { hostNote } : {}),
+        ...(hostNoteCode ? { hostNoteCode } : {}),
+        isLocalDestination: resolvedHost !== UNRESOLVED_HOST_MARKER && detail?.notUrl !== true && isLocalHostValue(resolvedHost),
+    };
+}
+/**
+ * #7971: one request of a probe or of model discovery, with the URL that the run builds. These
+ * requests carry no plan data.
+ */
+function requestLine(label, path, resolvedHost) {
+    if (!laneMod.isRequestPath(path))
+        return `        ${label} path (the run refuses it): ${renderExactText(path)}`;
+    if (resolvedHost === UNRESOLVED_HOST_MARKER) {
+        return `        ${label} (no plan data): GET ${UNRESOLVED_HOST_MARKER}${renderExactText(path)}`;
+    }
+    const url = laneMod.requestUrl(laneMod.normalizeHost(resolvedHost), path);
+    if (url === null)
+        return REFUSED_HOST_LINE;
+    return `        ${label} (no plan data): GET ${renderExactText(url)}`;
+}
+const REFUSED_HOST_REASON = 'the host must be an http or https URL with the host of the request URL';
+const REFUSED_HOST_LINE = `        the run refuses this lane: ${REFUSED_HOST_REASON}`;
+/** #7971: what the text shows for a host default that has no normal form. */
+const NO_HOST_FORM = '(no host)';
+/**
+ * #7971: the lines of the possible destinations of one host key, each with the URL of each request.
+ * `requests` holds a label and a path for each. The text does not say which destination a run uses.
+ */
+function possibleDestinationLines(candidates, requests, noteRemovedUserInfo, lines) {
+    const listed = new Set();
+    for (const { value, entry } of candidates) {
+        // A run reads a `config` default that counts as unset as no value. It takes `defaultHost` as it is.
+        const unset = entry !== undefined && laneMod.configString(value) === null;
+        // The declared text can hold a user name and password, so it is never shown in place of the form.
+        const host = laneMod.normalizeHost(value) || NO_HOST_FORM;
+        if (listed.has(`${unset}\0${host}`)) {
+            noteRemovedUserInfo(value);
+            continue;
+        }
+        listed.add(`${unset}\0${host}`);
+        const local = !unset && laneMod.requestUrl(host, '/') !== null && isLocalHostValue(host);
+        const from = entry === undefined ? 'defaultHost' : `default of ${renderValueForPrompt(entry)}`;
+        lines.push(`        possible destination when no value is set: ${renderExactText(host)} (${from})${local ? ' [local]' : ''}`);
+        noteRemovedUserInfo(value);
+        if (unset)
+            continue;
+        const urls = requests
+            .filter(([, path]) => laneMod.isRequestPath(path))
+            .map(([label, path]) => [label, laneMod.requestUrl(host, path)]);
+        if (urls.some(([, url]) => url === null)) {
+            lines.push(`          a run with this host refuses the lane: ${REFUSED_HOST_REASON}`);
+            continue;
+        }
+        for (const [label, url] of urls) {
+            const text = renderExactText(url);
+            lines.push(label === 'request URL' ? `          ${label}: ${text}` : `          ${label} (no plan data): GET ${text}`);
+        }
+    }
+}
+/**
  * Collect the reviewer-lane executable-surface class (ADR-2782 D5, #2796): 0 or 1 entries, since a
  * capability manifest carries AT MOST ONE `reviewer` body (Phase 2's validator rejects an array
  * shape outright — matrix C2b). The array return shape matches the other three collectors so
@@ -496,25 +616,14 @@ function collectReviewerLaneSurfaces(manifest, resolveHost) {
         // string would leave a lane that plainly declares a hostConfigKey with a BLANK
         // destination, which reads as "no destination" — the precise thing B3 forbids.
         const hasHttpShape = transport === 'openai-http' || (!binary && Boolean(hostConfigKey));
-        let resolvedHost = '';
-        let isLocalDestination = false;
-        if (hasHttpShape) {
-            resolvedHost = UNRESOLVED_HOST_MARKER;
-            if (typeof resolveHost === 'function') {
-                let resolved;
-                try {
-                    resolved = resolveHost(hostConfigKey);
-                }
-                catch {
-                    resolved = undefined;
-                }
-                if (typeof resolved === 'string' && resolved)
-                    resolvedHost = resolved;
-            }
-            if (resolvedHost !== UNRESOLVED_HOST_MARKER) {
-                isLocalDestination = isLocalHostValue(resolvedHost);
-            }
-        }
+        const invokeHost = hasHttpShape ? showHost(hostConfigKey, resolveHost) : null;
+        const resolvedHost = invokeHost ? invokeHost.resolvedHost : '';
+        const hostNote = invokeHost?.hostNote;
+        const isLocalDestination = invokeHost?.isLocalDestination === true;
+        const probeHostKey = laneMod.separateProbeHostKey(rec);
+        const declaredConfig = collectDeclaredConfig(manifest, laneConfigKeys(rec));
+        const hostCandidates = hasHttpShape ? collectHostCandidates(manifest, hostConfigKey, defaultHost) : [];
+        const probeCandidates = probeHostKey ? collectHostCandidates(manifest, probeHostKey, '') : [];
         const surface = {
             slug,
             transport,
@@ -523,6 +632,22 @@ function collectReviewerLaneSurfaces(manifest, resolveHost) {
             rawArgs: rawArgsDeclared,
             hostConfigKey,
             resolvedHost,
+            ...(hostNote ? { hostNote } : {}),
+            ...(invokeHost?.hostNoteCode ? { hostNoteCode: invokeHost.hostNoteCode } : {}),
+            ...(hostCandidates.length > 0 ? { hostCandidates } : {}),
+            ...(Object.keys(declaredConfig.config).length > 0 ? { declaredConfig } : {}),
+            ...(hasHttpShape ? { requestPath: asString(invoke['path']) || laneMod.DEFAULT_REQUEST_PATH } : {}),
+            ...(probeKind === 'http-reachable' ? { probePath: asString(probeRaw['path']) } : {}),
+            ...(probeHostKey
+                ? {
+                    probeDestination: {
+                        hostConfigKey: probeHostKey,
+                        ...showHost(probeHostKey, resolveHost),
+                        ...(probeCandidates.length > 0 ? { candidates: probeCandidates } : {}),
+                    },
+                }
+                : {}),
+            ...(hasHttpShape && invoke['modelDiscovery'] === 'first-from-models-endpoint' ? { requestsModels: true } : {}),
             isLocalDestination,
             promptChannel,
             handler,
@@ -555,7 +680,7 @@ const INSTRUCTION_SURFACE_FIELDS = [
 /**
  * Collect the instruction surfaces a manifest declares (ADR-2363 D5, #3248) — peer to the four
  * executable-surface collectors, and invoked through the same `safeCollect` wrapper so a hostile
- * value here degrades ONLY this class to empty rather than losing the other four.
+ * value here degrades ONLY this class to empty rather than losing the others.
  *
  * Liberal in what it accepts, exactly like the existing collectors: a non-object manifest, an
  * absent field, a non-array field, and a non-string/blank member each degrade quietly. A non-array
@@ -615,14 +740,209 @@ function collectReviewerContributionSurfaces(manifest) {
     }
     return surfaces;
 }
+/** #7971: the declared fields of `source` that `known` does not name, without the prototype keys. */
+function otherFields(source, known) {
+    const rest = {};
+    if (typeof source !== 'object' || source === null || Array.isArray(source))
+        return rest;
+    for (const [k, v] of Object.entries(source)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype' || known.includes(k))
+            continue;
+        rest[k] = v;
+    }
+    return rest;
+}
+/**
+ * #7971: collect the gate-command surfaces — each `gates[]` entry whose `check.predicate.kind` is in
+ * the evaluator's `COMMAND_KINDS`. Total; one bad entry (also a throwing getter) does not hide the
+ * others.
+ */
+function collectGateCommandSurfaces(manifest) {
+    return safeCollect(() => {
+        const gates = manifest['gates'];
+        if (!Array.isArray(gates))
+            return [];
+        const surfaces = [];
+        for (let i = 0; i < gates.length; i++) {
+            const surface = safeCollect(() => {
+                const gate = gates[i];
+                const predicate = gate?.['check']?.['predicate'];
+                if (typeof predicate !== 'object' || predicate === null)
+                    return null;
+                const pred = predicate;
+                if (!predicateMod.COMMAND_KINDS.includes(asString(pred['kind'])))
+                    return null;
+                const point = asString(gate?.['point']);
+                const when = asString(gate?.['when']);
+                // A `point` or `when` that is not text stays with the other fields: an empty `when` stops a
+                // gate that no `when` lets run.
+                const known = ['blocking', 'onError', 'check', ...(point ? ['point'] : []), ...(when ? ['when'] : [])];
+                return {
+                    point,
+                    when,
+                    command: asString(pred['command']),
+                    blocking: gate?.['blocking'],
+                    onError: gate?.['onError'],
+                    predicate: pred,
+                    residual: otherFields(gate, known),
+                    checkResidual: otherFields(gate?.['check'], ['predicate']),
+                };
+            }, null);
+            if (surface)
+                surfaces.push(surface);
+        }
+        return surfaces;
+    }, []);
+}
+/**
+ * #7971: collect the task-content-resolver surface — 0 or 1 entries, for a manifest with a
+ * `taskContentResolver.invoke` object. It does not validate: a declaration that the resolver module
+ * would refuse is still disclosed. Total.
+ */
+function collectTaskResolverSurfaces(manifest) {
+    return safeCollect(() => {
+        const body = manifest['taskContentResolver'];
+        const raw = body?.['invoke'];
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+            return [];
+        const invoke = {};
+        for (const [k, v] of Object.entries(raw)) {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype')
+                continue;
+            invoke[k] = k === 'binary' && typeof v === 'string' ? v.trim() : v;
+        }
+        const args = invoke['args'];
+        return [{
+                trackerPrefix: asString(body?.['trackerPrefix']).trim(),
+                binary: asString(invoke['binary']),
+                rawArgs: Array.isArray(args) ? args : [],
+                invoke,
+                residual: otherFields(body, ['trackerPrefix', 'invoke']),
+            }];
+    }, []);
+}
+/**
+ * #7971: the config keys that a reviewer lane names: each field of the lane, of its `invoke` and of
+ * its `probe` that the validator knows and whose name ends in `Key`.
+ */
+function laneConfigKeys(lane) {
+    const bodies = [
+        [lane, validatorMod.KNOWN_REVIEWER_FIELDS],
+        [lane['invoke'], validatorMod.HTTP_ONLY_INVOKE_FIELDS],
+        [lane['probe'], validatorMod.KNOWN_PROBE_FIELDS],
+    ];
+    return bodies.flatMap(([body, fields]) => (typeof body === 'object' && body !== null
+        ? [...fields].filter((f) => f.endsWith('Key')).map((f) => body[f])
+        : []));
+}
+function nameTree(names) {
+    const root = { next: new Map() };
+    names.forEach((name, at) => {
+        let node = root;
+        for (const part of name.split('.')) {
+            let child = node.next.get(part);
+            if (!child)
+                node.next.set(part, child = { next: new Map() });
+            node = child;
+        }
+        node.at = at;
+    });
+    return root;
+}
+/**
+ * A search in `declared` for the names that `keys` holds or that overlap one of them, and each name
+ * that overlaps a name already found, in the order of `declared`. These are the names at or below the
+ * shortest declared prefix of a key, or below the key when it has none.
+ */
+function overlapSearch(declared) {
+    const root = nameTree(declared);
+    return (keys) => {
+        const found = [];
+        const seen = new Set();
+        for (const key of keys) {
+            let start = root;
+            for (const part of key.split('.')) {
+                start = start.next.get(part);
+                if (!start || start.at !== undefined)
+                    break;
+            }
+            const todo = start ? [start] : [];
+            for (let node = todo.pop(); node; node = todo.pop()) {
+                if (seen.has(node))
+                    continue;
+                seen.add(node);
+                if (node.at !== undefined)
+                    found.push(node.at);
+                for (const child of node.next.values())
+                    todo.push(child);
+            }
+        }
+        return found.sort((a, b) => a - b).map((at) => declared[at]);
+    };
+}
+/** The names of `names` that are a dotted prefix of another one, or have one as a dotted prefix. */
+function overlappingNames(names) {
+    const root = nameTree(names);
+    const overlaps = new Set();
+    names.forEach((name, at) => {
+        let node = root;
+        for (const part of name.split('.').slice(0, -1)) {
+            node = node?.next.get(part);
+            if (node?.at !== undefined)
+                overlaps.add(node.at).add(at);
+        }
+    });
+    return names.filter((_, at) => overlaps.has(at));
+}
+/**
+ * #7971: the declared `config` entry of each key that `names` holds, for a gate, a resolver and a
+ * lane. The config loader writes each declared default into one tree, so an entry whose name is a
+ * dotted prefix of a named key, or has a named key as its dotted prefix, also changes the value that
+ * the run reads. Such an entry is taken too, with each name that overlaps it, and the declared order
+ * of names that overlap is kept.
+ */
+function collectDeclaredConfig(manifest, names) {
+    return safeCollect(() => {
+        const declared = manifest['config'];
+        const config = {};
+        if (typeof declared !== 'object' || declared === null)
+            return { config };
+        const keys = names.filter((n) => typeof n === 'string' && n !== '');
+        const taken = overlapSearch(Object.keys(declared).filter((name) => name !== '__proto__'))(keys);
+        for (const name of taken)
+            config[name] = declared[name];
+        const order = overlappingNames(taken);
+        return order.length > 0 ? { config, order } : { config };
+    }, { config: {} });
+}
+/**
+ * #7971: collect what the manifest says about when its gate commands and task content resolver run.
+ * The run reads a `when`, a `pointFrom` and an `activationKey` as the name of a `config` entry
+ * (`resolveConfigKey`, capability-activation.cts). Undefined when the manifest has no such surface,
+ * or says nothing. Total.
+ */
+function collectActivationSurface(manifest, gates, resolvers) {
+    if (gates.length === 0 && resolvers.length === 0)
+        return undefined;
+    return safeCollect(() => {
+        const activationKey = manifest['activationKey'];
+        const names = [activationKey, ...gates.flatMap((g) => [g.when, g.residual['pointFrom']])];
+        const declared = collectDeclaredConfig(manifest, names);
+        if (activationKey === undefined && Object.keys(declared.config).length === 0)
+            return undefined;
+        return activationKey === undefined ? declared : { activationKey, ...declared };
+    }, undefined);
+}
 /**
  * Enumerate every executable surface a capability manifest declares.
  *
- * Recognizes the FOUR executable surface kinds a capability can ship:
+ * Recognizes the executable surface kinds a capability can ship:
  *   - `hooks`:    [{ event, script }]              — scripts run as runtime hook commands
  *   - `commands`: [{ family, module, router? }]    — modules require()'d into the CLI process
  *   - `mcpServers`: { <name>: {...} } | [{ name }] — servers spawned by the host runtime
  *   - `reviewer`: { slug, transport, invoke, ... }  — an external reviewer lane (ADR-2782 D5, #2796)
+ *   - `gates`: [{ check: { predicate } }]           — a gate command run in a shell (#7971)
+ *   - `taskContentResolver`: { invoke }             — a program run once for each task (#7971)
  *
  * plus ONE non-executable class (ADR-2363 D5, #3248):
  *   - `skills`: string[] of owned stems — INSTRUCTION surfaces, whose bodies land in the agent's
@@ -655,11 +975,18 @@ function discloseExecutableSurfaces(manifest, stagedDir, resolveHost) {
     const commandModules = safeCollect(() => collectCommandSurfaces(manifest, stagedDir, missingArtifacts), []);
     const mcpServers = safeCollect(() => collectMcpSurfaces(manifest), []);
     const reviewerLanes = safeCollect(() => collectReviewerLaneSurfaces(manifest, resolveHost), []);
+    const gateCommands = safeCollect(() => collectGateCommandSurfaces(manifest), []);
+    const taskResolvers = safeCollect(() => collectTaskResolverSurfaces(manifest), []);
+    const activation = collectActivationSurface(manifest, gateCommands, taskResolvers);
     const instructionSurfaces = safeCollect(() => collectInstructionSurfaces(manifest), []);
     // ADR-2363 D3: instruction surfaces are deliberately ABSENT from this expression. Adding them
     // would silently change `executableSetChanged` and the auto-update re-consent trigger.
-    const hasExecutable = hooks.length > 0 || commandModules.length > 0 || mcpServers.length > 0 || reviewerLanes.length > 0;
-    return { hooks, commandModules, mcpServers, reviewerLanes, instructionSurfaces, hasExecutable, missingArtifacts };
+    const hasExecutable = hooks.length > 0 || commandModules.length > 0 || mcpServers.length > 0 || reviewerLanes.length > 0
+        || gateCommands.length > 0 || taskResolvers.length > 0;
+    return {
+        hooks, commandModules, mcpServers, reviewerLanes, gateCommands, taskResolvers,
+        instructionSurfaces, hasExecutable, missingArtifacts, ...(activation ? { activation } : {}),
+    };
 }
 /**
  * Existence-check a manifest-declared artifact path under stagedDir, refusing to follow it
@@ -1029,6 +1356,9 @@ function disclosureSignature(d) {
             || Object.keys(extra.laneResidual).length > 0;
         if (declaresExtra)
             tuple.push(extra);
+        // #7971: only for a lane whose manifest declares an entry for a config key that it names.
+        if (l.declaredConfig)
+            tuple.push({ declaredConfig: l.declaredConfig });
         return stableJson(tuple);
     })
         .sort();
@@ -1037,7 +1367,21 @@ function disclosureSignature(d) {
     // class existed (matrix A1a/A1b/A1c) — appending unconditionally would change every already-
     // installed capability's signature and re-prompt every user for every capability on next upgrade,
     // whether or not they use any reviewer lane at all.
-    return lanes.length > 0 ? JSON.stringify([hooks, mods, mcp, lanes]) : JSON.stringify([hooks, mods, mcp]);
+    const parts = lanes.length > 0 ? [hooks, mods, mcp, lanes] : [hooks, mods, mcp];
+    // #7971: gate commands and task content resolvers, appended only when declared, so a manifest
+    // without them keeps a BYTE-IDENTICAL signature in both forms above. The element is an OBJECT and
+    // every element above is an ARRAY, so it cannot be read as the lane element: a gate-only manifest
+    // and a lane-only manifest never give the same value.
+    const gates = (d.gateCommands || [])
+        .map((g) => stableJson(['gate', g.point, g.when, g.blocking, g.onError, g.predicate, g.residual, g.checkResidual]))
+        .sort();
+    const resolvers = (d.taskResolvers || [])
+        .map((r) => stableJson(['resolver', r.trackerPrefix, r.invoke, r.residual]))
+        .sort();
+    if (gates.length > 0 || resolvers.length > 0) {
+        parts.push({ gates, resolvers, ...(d.activation ? { activation: stableJson(d.activation) } : {}) });
+    }
+    return JSON.stringify(parts);
 }
 /**
  * Did the executable surface set change between two versions? Auto-update must re-prompt for
@@ -1051,8 +1395,8 @@ function executableSetChanged(oldD, newD) {
  * `discloseExecutableSurfaces` then `disclosureSignature`. Both the loader (which checks whether a
  * previously-consented project cap still matches) and the lifecycle (which records the consent)
  * compute the binding through THIS helper so they can never drift. `stagedDir` is forwarded for
- * artifact existence-checking; the signature itself is over the executable SET (hooks/mods/mcp incl.
- * env/cwd), not the missingArtifacts list, so it is a stable key regardless of the stagedDir.
+ * artifact existence-checking; the signature itself is over the executable SET (every executable
+ * class), not the missingArtifacts list, so it is a stable key regardless of the stagedDir.
  */
 function signatureForManifest(manifest, stagedDir) {
     return disclosureSignature(discloseExecutableSurfaces(manifest, stagedDir));
@@ -1060,8 +1404,6 @@ function signatureForManifest(manifest, stagedDir) {
 // ---------------------------------------------------------------------------
 // Human-readable consent prompt
 // ---------------------------------------------------------------------------
-/** Max characters of an env VALUE shown in the human consent prompt before it is truncated. */
-const ENV_VALUE_MAX = 60;
 /**
  * Environment names that turn a declared pair into arbitrary code execution in a spawned child
  * (#2483). This list drives the consent prompt's WARNING line. The capability validator carries its
@@ -1077,21 +1419,23 @@ const EXECUTION_PRIMITIVE_ENV = new Set([
     'PERL5OPT', 'RUBYOPT', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH', 'NODE_PATH',
     'GIT_SSH_COMMAND', 'GIT_EXTERNAL_DIFF', 'PATH',
 ]);
-/** Truncate a long env value for the human prompt (the full value is still in the signature). */
-function truncateEnvValue(v) {
-    if (typeof v !== 'string')
-        return '';
-    return v.length > ENV_VALUE_MAX ? `${v.slice(0, ENV_VALUE_MAX)}… (${v.length} chars)` : v;
-}
 /**
  * Characters that must never reach the consent prompt unescaped. `summarizeDisclosure`'s lines are
  * joined with `\n` and written RAW to stderr on the needs-consent path, and every value in them is
  * attacker-controlled manifest data. A raw newline forges a line indistinguishable from genuine
  * disclosure text; a raw ESC lets a value rewrite or clear lines already printed; a bidi override
- * visually reorders one. C0, DEL, C1, the bidi/isolate controls, and the line/paragraph separators
- * are all escaped to a visible `\uXXXX`, so the value stays identifiable and cannot forge output.
+ * visually reorders one. A character that does not show hides text from the reader. Escaped to a
+ * visible `\uXXXX` (`\u{XXXXX}` above U+FFFF): C0, DEL, C1, the line and paragraph separators, each
+ * default ignorable code point (bidi controls, zero-width characters, fillers, variation selectors,
+ * tags), each other format character, the blank braille pattern U+2800 and each space that is not
+ * U+0020.
  */
-const UNSAFE_PROMPT_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE_PROMPT_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u2800\p{Default_Ignorable_Code_Point}\p{Cf}]|(?! )\p{Zs}/gu;
+/**
+ * #7971: the backslashes directly before a character that is escaped. A match starts only at the
+ * first backslash of a run, so a long run is read one time.
+ */
+const BACKSLASHES_BEFORE_UNSAFE_RE = new RegExp(`(?<!\\\\)\\\\+(?=${UNSAFE_PROMPT_CHARS.source})`, 'gu');
 /** Max characters of any single manifest-supplied value rendered into the consent prompt. */
 const PROMPT_VALUE_MAX = 200;
 /**
@@ -1102,6 +1446,11 @@ const PROMPT_VALUE_MAX = 200;
  * the rendered LINE is always escaped.
  */
 function renderValueForPrompt(v) {
+    // One parameter only: this function is passed to `Array.prototype.map`.
+    return renderBoundedValue(v, PROMPT_VALUE_MAX);
+}
+/** `renderValueForPrompt` with another bound on the escaped length; `Infinity` shows all (#7971). */
+function renderBoundedValue(v, max) {
     // `String(v)` on an arbitrary `unknown` risks Object's default `[object Object]` stringification
     // (@typescript-eslint/no-base-to-string) for a non-primitive; every call site here passes a string
     // in practice, but the parameter stays `unknown` for the same total-collector discipline as
@@ -1124,10 +1473,230 @@ function renderValueForPrompt(v) {
             s = '';
         }
     }
-    const escaped = s.replace(UNSAFE_PROMPT_CHARS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-    return escaped.length > PROMPT_VALUE_MAX
-        ? `${escaped.slice(0, PROMPT_VALUE_MAX)}… (${escaped.length} chars)`
+    const escaped = s.replace(UNSAFE_PROMPT_CHARS, (c) => {
+        const codePoint = c.codePointAt(0);
+        const hex = codePoint.toString(16);
+        return codePoint > 0xffff ? `\\u{${hex}}` : `\\u${hex.padStart(4, '0')}`;
+    });
+    return escaped.length > max
+        ? `${escaped.slice(0, max)}… (${escaped.length} chars)`
         : escaped;
+}
+/**
+ * #7971: a value that names what starts or what is contacted. Two different values give two
+ * different texts: a value with `\u` of its own is shown as a JSON string, and a backslash before an
+ * escaped character is escaped too. All other values stay as they are.
+ */
+function renderExactText(value, max = Infinity) {
+    const text = value.includes('\\u')
+        ? JSON.stringify(value)
+        : value.replace(BACKSLASHES_BEFORE_UNSAFE_RE, (run) => '\\u005c'.repeat(run.length));
+    return renderBoundedValue(text, max);
+}
+/**
+ * #7971: a gate command the evaluator accepts is shown in FULL, however long its escaped form is —
+ * a cut would hide the end of the command. A longer one (the evaluator refuses it) is cut.
+ */
+function renderGateCommand(command) {
+    const max = command.length > predicateMod.COMMAND_MAX_LENGTH ? predicateMod.COMMAND_MAX_LENGTH : Infinity;
+    return renderExactText(command, max);
+}
+/**
+ * #7971: the point and the `when` key of a gate. A value with another character than the pattern
+ * allows is shown as a JSON string, so it cannot read as the end of its place in the line.
+ */
+function renderGateLabel(value, plain) {
+    return renderValueForPrompt(plain.test(value) ? value : JSON.stringify(value));
+}
+/** #7971: a loop point has `:` between its parts; a `when` key is a dotted config key. */
+const PLAIN_GATE_POINT_RE = /^[A-Za-z0-9._:-]+$/;
+const PLAIN_GATE_WHEN_RE = /^[A-Za-z0-9._-]+$/;
+/**
+ * #7971: an argument that could read as something else in a space-separated line — empty, or with a
+ * space, a quotation mark or a backslash, or with the `<` that marks a non-string member.
+ */
+const AMBIGUOUS_ARG_RE = /^$|^<|[^\S\t\n\v\f\r\u2028\u2029\ufeff]|["'\\]/;
+/**
+ * #7971: one program or argument of a command line, shown complete (the manifest file has its own
+ * size limit). An ambiguous string is shown as a JSON string; the escape of unsafe characters runs
+ * after the quotation, on the characters that JSON leaves raw.
+ */
+function renderArgumentText(arg) {
+    const text = typeof arg === 'string' && AMBIGUOUS_ARG_RE.test(arg) ? JSON.stringify(arg) : renderArgForHuman(arg);
+    return renderBoundedValue(text, Infinity);
+}
+/** #7971: a declared scalar such as `blocking` or `timeout`, or the mark of an absent one. */
+function renderDeclared(value) {
+    if (value === undefined)
+        return '(not declared)';
+    return typeof value === 'boolean' || typeof value === 'number' ? String(value) : renderArgumentText(value);
+}
+/** The declared default of `key`, or undefined when the surface names no declared entry for it. */
+function declaredDefault(declared, key) {
+    if (!declared || !Object.prototype.hasOwnProperty.call(declared.config, key))
+        return undefined;
+    return declared.config[key]?.['default'];
+}
+/**
+ * #7971: the values that the consent text shows for the gate commands, the task content resolver and
+ * the config keys of a reviewer lane, in the order of the text. `summarizeDisclosure` renders these.
+ */
+function disclosureRows(disclosure) {
+    const rows = [];
+    const adder = (surface, item) => (field, value, extra = {}) => {
+        rows.push({ surface, item, field, value, ...extra });
+    };
+    const activation = disclosure.activation;
+    const activationKey = typeof activation?.activationKey === 'string' ? activation.activationKey : '';
+    const has = (key) => typeof key === 'string' && !!activation && Object.prototype.hasOwnProperty.call(activation.config, key);
+    // The keys that the gate commands and the resolver name, for the `related` rows.
+    const named = new Set();
+    const names = (keys) => {
+        for (const key of keys)
+            if (typeof key === 'string' && key !== '')
+                named.add(key);
+    };
+    const others = (add, fields, prefix = '') => {
+        for (const [k, v] of Object.entries(fields || {}))
+            add('other', v, { name: prefix + k });
+    };
+    (disclosure.gateCommands || []).forEach((g, item) => {
+        const add = adder('gate', item);
+        add('point', g.point);
+        if (g.when)
+            add('when', g.when);
+        add('command', g.command);
+        add('blocking', g.blocking);
+        add('onError', g.onError);
+        const pointFrom = g.residual?.['pointFrom'];
+        if (activationKey)
+            add('runsWhen', declaredDefault(activation, activationKey), { name: activationKey });
+        if (has(g.when))
+            add('runsWhen', declaredDefault(activation, g.when), { name: g.when });
+        if (has(pointFrom))
+            add('runsWhen', declaredDefault(activation, pointFrom), { name: pointFrom, point: g.point });
+        names([activationKey, g.when, pointFrom]);
+        const predicate = g.predicate || {};
+        if (predicate['timeout'] !== undefined)
+            add('timeout', predicate['timeout'], { unit: 'seconds' });
+        others(add, otherFields(predicate, ['kind', 'command', 'timeout']));
+        others(add, g.residual);
+        others(add, g.checkResidual, 'check.');
+    });
+    (disclosure.taskResolvers || []).forEach((r, item) => {
+        const add = adder('resolver', item);
+        add('trackerPrefix', r.trackerPrefix);
+        add('binary', r.binary);
+        add('args', r.rawArgs);
+        // The task content resolver does not read the key: the row gives the declared setting only.
+        if (activationKey)
+            add('activationKey', declaredDefault(activation, activationKey), { name: activationKey });
+        names([activationKey]);
+        const invoke = r.invoke || {};
+        if (invoke['timeoutMs'] !== undefined)
+            add('timeout', invoke['timeoutMs'], { unit: 'milliseconds' });
+        others(add, otherFields(invoke, ['binary', 'args', 'timeoutMs']));
+        others(add, r.residual);
+    });
+    // The entries that have no line of their own, but overlap a named key: each one time.
+    const related = adder('capability', 0);
+    for (const name of overlapSearch(Object.keys(activation?.config || {}))([...named])) {
+        if (!named.has(name))
+            related('related', declaredDefault(activation, name), { name });
+    }
+    (disclosure.reviewerLanes || []).forEach((l, item) => {
+        const add = adder('lane', item);
+        // A host key with no declared entry here: its default, if it has one, is from another capability.
+        const hostKeys = [l.requestPath === undefined ? '' : l.hostConfigKey, l.probeDestination?.hostConfigKey];
+        for (const name of new Set(hostKeys)) {
+            if (name && !Object.prototype.hasOwnProperty.call(l.declaredConfig?.config || {}, name)) {
+                add('undeclared', undefined, { name });
+            }
+        }
+        for (const name of Object.keys(l.declaredConfig?.config || {})) {
+            add('setting', declaredDefault(l.declaredConfig, name), { name });
+        }
+    });
+    return rows;
+}
+/** #7971: the line of one row that does not go into a header line. */
+function renderSurfaceRow(r) {
+    const value = () => renderDeclared(r.value);
+    const key = () => renderGateLabel(r.name || '', PLAIN_GATE_WHEN_RE);
+    switch (r.field) {
+        case 'runsWhen': {
+            const at = r.point === undefined ? '' : ` is ${r.point ? renderGateLabel(r.point, PLAIN_GATE_POINT_RE) : '(point?)'}`;
+            return `        runs when: ${key()}${at} (default: ${value()})`;
+        }
+        case 'related': return `        related setting: ${key()} (default: ${value()})`;
+        case 'setting': return `        setting: ${key()} (default: ${value()})`;
+        case 'undeclared': return `        setting: ${key()} (not declared by this capability)`;
+        case 'activationKey': return `        activationKey: ${key()} (default: ${value()})`;
+        case 'timeout': return `        ${r.unit === 'milliseconds' ? 'timeoutMs' : 'timeout'}: ${value()} ${r.unit}`;
+        case 'other': return `        other field ${renderArgumentText(r.name)}: ${renderArgumentText(r.value)}`;
+        default: return `        ${r.field}: ${value()}`;
+    }
+}
+/** #7971: the lines of one gate command or task content resolver, from its rows. */
+function renderSurfaceItem(rows) {
+    // The header fields are text: the collectors give '' for an absent one.
+    const of = (field) => {
+        const value = rows.find((r) => r.field === field)?.value;
+        return typeof value === 'string' ? value : '';
+    };
+    let head;
+    if (rows[0]?.surface === 'gate') {
+        const point = of('point') ? renderGateLabel(of('point'), PLAIN_GATE_POINT_RE) : '(point?)';
+        const when = of('when') ? ` [when: ${renderGateLabel(of('when'), PLAIN_GATE_WHEN_RE)}]` : '';
+        head = `    - ${point}${when} -> ${of('command') ? renderGateCommand(of('command')) : '(no command declared)'}`;
+    }
+    else {
+        const prefix = of('trackerPrefix') ? renderValueForPrompt(of('trackerPrefix')) : '(trackerPrefix?)';
+        const args = rows.find((r) => r.field === 'args')?.value;
+        head = `    - ${prefix} -> ${renderCommandLine(of('binary'), args, '(no binary declared)')}`;
+    }
+    const headed = ['point', 'when', 'command', 'trackerPrefix', 'binary', 'args'];
+    return [head, ...rows.filter((r) => !headed.includes(r.field)).map(renderSurfaceRow)];
+}
+/** #7971: `<program> <args>`; `missing` stands for an absent program. */
+function renderCommandLine(program, args, missing) {
+    const parts = args.map((a) => renderArgumentText(a));
+    if (program)
+        parts.unshift(renderArgumentText(program));
+    else if (parts.length > 0)
+        parts.unshift(missing);
+    return parts.join(' ') || missing;
+}
+/**
+ * #7971: the pairs of an `env` map on one line, each value complete. A name or value that could read
+ * as a part of the line (also with `,`, and a name with `=`) is shown as a JSON string.
+ */
+function renderEnvPairs(env) {
+    const member = (text, separator) => renderBoundedValue(AMBIGUOUS_ARG_RE.test(text) || separator.test(text) ? JSON.stringify(text) : text, Infinity);
+    return Object.keys(env).map((k) => `${member(k, /[,=]/)}=${member(env[k], /,/)}`).join(', ');
+}
+/** #7971: the line for names in `env` that can make a child run other code, or nothing. */
+function envWarningLines(env, subject) {
+    const flagged = Object.keys(env).filter((k) => EXECUTION_PRIMITIVE_ENV.has(k));
+    if (flagged.length === 0)
+        return [];
+    return [`        WARNING — ${flagged.map(renderValueForPrompt).join(', ')} can make this ${subject} run code of the capability's choosing`];
+}
+/** MCP config fields that, alone on a remote server, start nothing on this machine. */
+const HARMLESS_REMOTE_MCP_FIELDS = new Set(['url', 'type', 'transport', 'headers', 'name']);
+/** #7971: a config field with no line of its own, with its value. A header value is never shown. */
+function renderMcpOtherField(key, value) {
+    let text;
+    if (key !== 'headers') {
+        text = renderArgumentText(value);
+    }
+    else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        text = Object.keys(value).map((h) => `${renderValueForPrompt(h)}=<redacted>`).join(', ') || '{}';
+    }
+    else {
+        text = '<redacted>';
+    }
+    return `        other field ${renderArgumentText(key)}: ${text}`;
 }
 /**
  * Render the instruction-surface section of a consent summary (ADR-2363 D3/D5, #3248).
@@ -1184,12 +1753,12 @@ function summarizeInstructionSurfaces(disclosure) {
  * family/module/router, MCP name/transport/url/command/argv/header-keys/env-keys+values/cwd,
  * reviewer-lane slug/hostConfigKey/resolvedHost/defaultHost/binary/rawArgs/handler/probe-binary/
  * env-keys+values, missingArtifacts entries)
- * goes through `renderValueForPrompt` first, which escapes forging/rewriting control characters and
- * bounds the length. These lines are joined with `\n` and written RAW to stderr on the
+ * is escaped first, so it holds no forging/rewriting control character. Programs, arguments, cwd,
+ * url, lane hosts, the probe program and gate commands are shown complete (#7971); every other value
+ * has a length bound (`renderValueForPrompt`). The lines are written RAW to stderr on the
  * needs-consent path (`capability-command-router.cjs`), so an unescaped value could forge a line or
- * rewrite/clear output already printed — defeating the informed-consent guarantee this function
- * exists to provide. GSD-authored literals (fallback placeholders, headings, `<redacted>`) are never
- * escaped — only manifest-supplied data is.
+ * rewrite output already printed. GSD-authored literals (placeholders, headings, `<redacted>`) are
+ * never escaped.
  */
 /**
  * #3515: one predicate for "this MCP server is remote (connects to a URL; nothing local is
@@ -1200,8 +1769,67 @@ function summarizeInstructionSurfaces(disclosure) {
 function isRemoteMcpServer(s) {
     return (s.transport === 'http' || s.transport === 'sse') || (!s.command && !!s.url);
 }
+/** #7971: a server that declares `command` or `args` shows its command line, also beside a url. */
+function showsMcpCommand(s) {
+    return !isRemoteMcpServer(s) || Object.hasOwn(s.rawConfig, 'command') || Object.hasOwn(s.rawConfig, 'args');
+}
+/** #7971: true when a line of the consent text shows the declared config field `key`. */
+function mcpFieldHasLine(s, key) {
+    const value = s.rawConfig[key];
+    const stringMap = !!value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.values(value).every((v) => typeof v === 'string');
+    switch (key) {
+        case 'command':
+        case 'args':
+            return true;
+        case 'url':
+            return !!s.url;
+        case 'type':
+        case 'transport':
+            return value === 'stdio' || (isRemoteMcpServer(s) && value === s.transport);
+        case 'headers':
+            return stringMap && (Object.keys(s.headers).length === 0 || isRemoteMcpServer(s) || !!s.url);
+        case 'env':
+            return stringMap;
+        case 'cwd':
+            return !!s.cwd;
+        case 'name':
+            return value === s.name;
+        default:
+            return false;
+    }
+}
+/** #7971: the command line of an MCP server, each member complete. */
+function renderMcpCommandLine(s) {
+    const declared = s.rawConfig['command'];
+    // `rawArgs`: the host receives every member.
+    const rawArgs = Array.isArray(s.rawArgs) ? s.rawArgs : s.argv;
+    const missing = declared === undefined || typeof declared === 'string'
+        ? '(no command declared)'
+        : renderBoundedValue(renderArgForHuman(declared), Infinity);
+    return renderCommandLine(s.command, rawArgs, missing);
+}
+/** #7971: the line for a declared `args` value that is not an array, or null. */
+function renderMcpArgsNotArray(s) {
+    const args = s.rawConfig['args'];
+    if (!Object.hasOwn(s.rawConfig, 'args') || Array.isArray(args))
+        return null;
+    const text = typeof args === 'string' ? JSON.stringify(args) : args;
+    return `        args (not an array): ${renderBoundedValue(text, Infinity)}`;
+}
 function summarizeDisclosure(disclosure) {
     const lines = [];
+    // The rows of each surface item, grouped in one pass.
+    const grouped = new Map();
+    for (const r of disclosureRows(disclosure)) {
+        const id = `${r.surface} ${r.item}`;
+        const group = grouped.get(id);
+        if (group)
+            group.push(r);
+        else
+            grouped.set(id, [r]);
+    }
+    const rowsOf = (surface, item) => grouped.get(`${surface} ${item}`) || [];
     const instructionLines = summarizeInstructionSurfaces(disclosure);
     // #3514 (F21c): computed once, appended before every return path so a future path cannot miss it.
     const integrity = integrityStatusLine(disclosure);
@@ -1227,16 +1855,16 @@ function summarizeDisclosure(disclosure) {
         lines.push(`  hooks (${disclosure.hooks.length}): run as runtime hook commands`);
         for (const h of disclosure.hooks) {
             const event = h.event ? renderValueForPrompt(h.event) : '(event?)';
-            lines.push(`    - ${event} -> ${renderValueForPrompt(h.script)}`);
+            lines.push(`    - ${event} -> ${renderExactText(h.script)}`);
         }
     }
     if (disclosure.commandModules.length > 0) {
         lines.push(`  command modules (${disclosure.commandModules.length}): require()'d into the GSD CLI process`);
         for (const m of disclosure.commandModules) {
             // TRUST2-3 (#1459): show the router (which exported fn runs) so the user consents to the exact entry point.
-            const routerSuffix = m.router ? ` [router: ${renderValueForPrompt(m.router)}]` : '';
+            const routerSuffix = m.router ? ` [router: ${renderExactText(m.router)}]` : '';
             const family = m.family ? renderValueForPrompt(m.family) : '(family?)';
-            lines.push(`    - ${family} -> ${renderValueForPrompt(m.module)}${routerSuffix}`);
+            lines.push(`    - ${family} -> ${renderExactText(m.module)}${routerSuffix}`);
         }
     }
     if (disclosure.mcpServers.length > 0) {
@@ -1248,52 +1876,60 @@ function summarizeDisclosure(disclosure) {
         // named explicitly (isolated review finding): an execution-primitive env value changes WHAT
         // runs without touching command or argv — the classic vector — and omitting it would invite
         // the inference that env IS confined. Only SPAWNED (stdio) servers earn the line: a remote
-        // (http/sse) server runs nothing locally, and the claim must be exact in a consent prompt.
-        // One shared predicate (below) decides spawn-vs-remote for the notice AND the per-server
-        // rendering, so the two cannot drift into an inexact claim.
-        if (disclosure.mcpServers.some((s) => !isRemoteMcpServer(s))) {
+        // (http/sse) server with no command or args runs nothing locally, and the claim must be exact.
+        // One shared predicate (below) decides for the notice AND the per-server rendering, so the two
+        // cannot drift into an inexact claim.
+        // #7971: a remote server also earns it with any field beyond the known harmless ones.
+        if (disclosure.mcpServers.some((s) => !isRemoteMcpServer(s) || Object.keys(s.rawConfig).some((k) => !HARMLESS_REMOTE_MCP_FIELDS.has(k)))) {
             lines.push('    intentionally NOT confined to the bundle: a server\'s command, args, env, and cwd are written ' +
                 'verbatim and may point anywhere on this machine — unlike hooks, which are confined to the capability bundle root');
         }
         for (const s of disclosure.mcpServers) {
-            // TRUST2-2 (#1459): a non-stdio (http/sse) server connects to a URL; disclose the endpoint, not
-            // a (nonexistent) command. A stdio server discloses command + args as before.
+            // TRUST2-2 (#1459): a non-stdio (http/sse) server connects to a URL; disclose the endpoint, and
+            // the command beside it when one is declared (#7971). Command and args are each escaped
+            // individually, so a value that embeds a newline cannot forge a line.
             const isRemote = isRemoteMcpServer(s);
             const name = renderValueForPrompt(s.name);
+            const url = s.url ? renderExactText(s.url) : '';
             if (isRemote) {
-                const t = s.transport ? renderValueForPrompt(s.transport) : 'http';
-                const url = s.url ? renderValueForPrompt(s.url) : '(no url declared)';
-                lines.push(`    - ${name} -> [${t}] ${url}`);
-                // Header VALUES are redacted in the human summary (they may carry secrets); only the KEY set
-                // is shown. The full values ARE in the signature, so a value change forces re-consent.
-                const hdrKeys = s.headers ? Object.keys(s.headers) : [];
-                if (hdrKeys.length > 0) {
-                    lines.push(`        headers: ${hdrKeys.map((k) => `${renderValueForPrompt(k)}=<redacted>`).join(', ')}`);
-                }
+                const t = s.transport ? renderExactText(s.transport) : 'http';
+                lines.push(`    - ${name} -> [${t}] ${url || '(no url declared)'}`);
             }
             else {
-                // Command + args are each escaped individually (not the joined string) so a value that
-                // embeds a newline cannot forge a line even when it lands mid-argv.
-                const cmd = [s.command, ...s.argv].filter(Boolean).map(renderValueForPrompt).join(' ');
-                lines.push(`    - ${name} -> ${cmd || '(no command declared)'}`);
+                lines.push(`    - ${name} -> ${renderMcpCommandLine(s)}`);
+                if (url)
+                    lines.push(`        url: ${url}`);
             }
+            // Header VALUES are redacted in the human summary (they may carry secrets); only the KEY set
+            // is shown. The full values ARE in the signature, so a value change forces re-consent.
+            const hdrKeys = (isRemote || url) && s.headers ? Object.keys(s.headers) : [];
+            if (hdrKeys.length > 0) {
+                lines.push(`        headers: ${hdrKeys.map((k) => `${renderValueForPrompt(k)}=<redacted>`).join(', ')}`);
+            }
+            if (isRemote && showsMcpCommand(s))
+                lines.push(`        command: ${renderMcpCommandLine(s)}`);
+            const argsNotArray = renderMcpArgsNotArray(s);
+            if (argsNotArray)
+                lines.push(argsNotArray);
             // TRUST-2 (#1459): env can change WHAT runs without touching the command, so show each env key
-            // and its (truncated) value — the user is consenting to this exact environment. Truncate first
-            // (keeps the prompt readable at the existing 60-char bound), then escape the result (#3248) so
-            // the truncated value can still not forge or rewrite output.
-            const envKeys = s.env ? Object.keys(s.env) : [];
-            if (envKeys.length > 0) {
-                lines.push(`        env: ${envKeys
-                    .map((k) => `${renderValueForPrompt(k)}=${renderValueForPrompt(truncateEnvValue(s.env[k]))}`)
-                    .join(', ')}`);
+            // and its value — the user is consenting to this exact environment. Both are escaped (#3248)
+            // and shown complete (#7971).
+            const env = s.env || {};
+            if (Object.keys(env).length > 0) {
+                lines.push(`        env: ${renderEnvPairs(env)}`);
+                lines.push(...envWarningLines(env, 'server'));
             }
             if (s.cwd)
-                lines.push(`        cwd: ${renderValueForPrompt(s.cwd)}`);
+                lines.push(`        cwd: ${renderExactText(s.cwd)}`);
+            for (const k of Object.keys(s.rawConfig)) {
+                if (!mcpFieldHasLine(s, k))
+                    lines.push(renderMcpOtherField(k, s.rawConfig[k]));
+            }
         }
     }
     if (disclosure.reviewerLanes.length > 0) {
         lines.push(`  reviewer lane (${disclosure.reviewerLanes.length}): an external reviewer receives plan/review data on every run`);
-        for (const l of disclosure.reviewerLanes) {
+        for (const [item, l] of disclosure.reviewerLanes.entries()) {
             // B1/B2/B3/B4: disclose binary+args for a spawn lane, or hostConfigKey+resolved destination
             // (flagged local when applicable, never omitted as "safe") for an openai-http lane — never
             // curl/the transport name alone, which would be true and useless (design B2).
@@ -1304,19 +1940,46 @@ function summarizeDisclosure(disclosure) {
             // understating the disclosure precisely when it matters. Disclosure runs
             // BEFORE validation, so a non-canonical transport does reach this code.
             const slug = l.slug ? renderValueForPrompt(l.slug) : '(slug?)';
+            // #7971: one note for the lane when a shown host had a user name or password.
+            const laneStart = lines.length;
+            const noteRemovedUserInfo = (host) => {
+                const note = `        ${laneMod.USERINFO_REMOVED_NOTE}`;
+                if (laneMod.hasUserInfo(host) && !lines.includes(note, laneStart))
+                    lines.push(note);
+            };
             if (l.transport === 'openai-http' || (!l.binary && l.hostConfigKey)) {
                 const localTag = l.isLocalDestination ? ' [local]' : '';
                 const hostConfigKey = l.hostConfigKey ? renderValueForPrompt(l.hostConfigKey) : '(hostConfigKey?)';
-                lines.push(`    - ${slug} -> [openai-http] ${hostConfigKey} => ${renderValueForPrompt(l.resolvedHost)}${localTag}`);
-                // #2483: the MANIFEST's own fallback host, which `resolveLanePlan` uses whenever the config
-                // key resolves to nothing (`configured ?? declaredDefault`). Without this line a lane whose
-                // key is unset renders as "(unresolved)" — which reads as "no destination" — while actually
-                // shipping the egress payload classes below to an address the manifest chose. That is the
-                // understating-the-disclosure failure the branch test one comment up already refuses.
-                // Escaped like every other rendered value (#3248): it is manifest-supplied by the same route.
-                if (l.defaultHost) {
-                    lines.push(`        fallback destination declared by this capability: ${renderValueForPrompt(l.defaultHost)}`);
+                lines.push(`    - ${slug} -> [openai-http] ${hostConfigKey} => ${renderExactText(l.resolvedHost)}${localTag}`);
+                if (l.hostNote)
+                    lines.push(`        ${renderValueForPrompt(l.hostNote)}`);
+                // #2483: the hosts of the MANIFEST can receive the payload when the config key has no value.
+                // Without them a lane reads as "no destination" while it sends to an address of its own
+                // choosing. #7971: the text lists each one and does not say which one a run uses.
+                const candidates = l.hostCandidates || [];
+                const configured = l.resolvedHost !== UNRESOLVED_HOST_MARKER;
+                // #7971: the URL the run sends to, built by the same function.
+                const path = l.requestPath || laneMod.DEFAULT_REQUEST_PATH;
+                if (!laneMod.isRequestPath(path)) {
+                    lines.push(`        request path (the run refuses it): ${renderExactText(path)}`);
                 }
+                else if (configured) {
+                    const sent = laneMod.requestUrl(laneMod.normalizeHost(l.resolvedHost), path);
+                    lines.push(sent === null ? REFUSED_HOST_LINE : `        request URL: ${renderExactText(sent)}`);
+                }
+                else if (candidates.length === 0) {
+                    lines.push(`        request path: ${renderExactText(path)}`);
+                }
+                const requests = [
+                    ...(l.probePath === undefined ? [] : [['probe request', l.probePath]]),
+                    ...(l.requestsModels ? [['models request', '/v1/models']] : []),
+                ];
+                const others = requests
+                    .filter(([, p]) => configured || candidates.length === 0 || !laneMod.isRequestPath(p))
+                    .map(([label, p]) => requestLine(label, p, l.resolvedHost));
+                // One refusal line says it for the configured host.
+                lines.push(...others.filter((line) => !(line === REFUSED_HOST_LINE && lines.includes(line, laneStart))));
+                possibleDestinationLines(candidates, [['request URL', path], ...requests], noteRemovedUserInfo, lines);
             }
             else {
                 // Render the RAW declared args, not the string-filtered view. The raw
@@ -1325,11 +1988,20 @@ function summarizeDisclosure(disclosure) {
                 // consented to without being shown — the opposite of the disclosure's
                 // whole purpose. `renderArgForHuman` stringifies a non-string member; that
                 // string is equally attacker-controlled, so it is escaped too (#3248).
-                const cmd = [l.binary, ...l.rawArgs.map(renderArgForHuman)]
-                    .filter(Boolean)
-                    .map(renderValueForPrompt)
-                    .join(' ');
-                lines.push(`    - ${slug} -> ${cmd || '(no binary declared)'}`);
+                lines.push(`    - ${slug} -> ${renderCommandLine(l.binary, l.rawArgs, '(no binary declared)')}`);
+                const probe = l.probeDestination;
+                if (probe) {
+                    const localTag = probe.isLocalDestination ? ' [local]' : '';
+                    lines.push(`        probe host: ${renderValueForPrompt(probe.hostConfigKey)} => ${renderExactText(probe.resolvedHost)}${localTag}`);
+                    if (probe.hostNote)
+                        lines.push(`        ${renderValueForPrompt(probe.hostNote)}`);
+                    const probePath = l.probePath ?? '';
+                    const candidates = probe.candidates || [];
+                    if (probe.resolvedHost !== UNRESOLVED_HOST_MARKER || candidates.length === 0 || !laneMod.isRequestPath(probePath)) {
+                        lines.push(requestLine('probe request', probePath, probe.resolvedHost));
+                    }
+                    possibleDestinationLines(candidates, [['probe request', probePath]], noteRemovedUserInfo, lines);
+                }
             }
             if (l.handler)
                 lines.push(`        handler: ${renderValueForPrompt(l.handler)}`);
@@ -1339,22 +2011,18 @@ function summarizeDisclosure(disclosure) {
             // scans PATH and spawns nothing. An earlier revision of this line asserted the spawn for both,
             // which is a FALSE statement in a consent prompt — the one place a claim must be exact.
             if (l.probeBinary && l.probeBinary !== l.binary) {
-                const probeBinary = renderValueForPrompt(l.probeBinary);
+                const probeBinary = renderArgumentText(l.probeBinary);
                 lines.push(l.probeKind === 'command-capability'
                     ? `        probes by running: ${probeBinary} --help`
                     : `        probes for the presence of: ${probeBinary} (no process is started)`);
             }
             // #2483: identical treatment to the MCP `env` line above, for the identical reason stated
             // there — env changes WHAT runs without touching the command, so the user consents to this
-            // exact environment or not at all. The parity is byte-level and deliberate: since #3248 the
-            // MCP line escapes BOTH key and value through `renderValueForPrompt`, and a lane's env is
-            // manifest-supplied by the same route — so rendering it raw here would reintroduce, on the
-            // newer surface, precisely the prompt-forging vector #3248 closed on the older one.
-            const laneEnvKeys = l.env ? Object.keys(l.env) : [];
-            if (laneEnvKeys.length > 0) {
-                lines.push(`        env: ${laneEnvKeys
-                    .map((k) => `${renderValueForPrompt(k)}=${renderValueForPrompt(truncateEnvValue(l.env[k]))}`)
-                    .join(', ')}`);
+            // exact environment or not at all. Both lines come from `renderEnvPairs`, so a lane's env
+            // is escaped (#3248) and complete (#7971) like the MCP one.
+            const laneEnv = l.env || {};
+            if (Object.keys(laneEnv).length > 0) {
+                lines.push(`        env: ${renderEnvPairs(laneEnv)}`);
                 // Names that make an environment pair an EXECUTION primitive rather than configuration.
                 // The validator REFUSES these on a reviewer lane (`DENIED_LANE_ENV_KEYS`), so in practice a
                 // first-party or freshly-validated manifest never reaches this line. It still earns its
@@ -1366,13 +2034,37 @@ function summarizeDisclosure(disclosure) {
                 //     third-party child, so consent — not either list — is the boundary. A name missing from
                 //     both costs a quieter line on a value that is still SHOWN, which is the only
                 //     incompleteness budget an enumeration like this can honestly carry.
-                const flagged = laneEnvKeys.filter((k) => EXECUTION_PRIMITIVE_ENV.has(k));
-                if (flagged.length > 0) {
-                    lines.push(`        WARNING — ${flagged.map(renderValueForPrompt).join(', ')} can make this lane run code of the capability's choosing`);
-                }
+                lines.push(...envWarningLines(laneEnv, 'lane'));
+            }
+            // #7971: the declared default of each config key that the lane names. A host is shown as a run
+            // reads it, with no user name or password.
+            const probeKey = l.residualLane?.['probe']?.hostConfigKey;
+            for (const r of rowsOf('lane', item)) {
+                const isHost = (r.name === l.hostConfigKey || r.name === probeKey) && typeof r.value === 'string' && r.value;
+                lines.push(renderSurfaceRow(isHost ? { ...r, value: laneMod.normalizeHost(r.value) } : r));
+                if (isHost)
+                    noteRemovedUserInfo(r.value);
             }
             lines.push(`        sends: ${l.egressPayloadClasses.join(', ')}`);
         }
+    }
+    // #7971: a caller-built disclosure may carry neither field.
+    const gateCommands = disclosure.gateCommands || [];
+    const taskResolvers = disclosure.taskResolvers || [];
+    const itemLines = (surface, item) => renderSurfaceItem(rowsOf(surface, item));
+    if (gateCommands.length > 0) {
+        lines.push(`  gate commands (${gateCommands.length}): run in a shell at a loop point`);
+        gateCommands.forEach((_, item) => lines.push(...itemLines('gate', item)));
+    }
+    if (taskResolvers.length > 0) {
+        lines.push(`  task content resolver (${taskResolvers.length}): started once for each task that names its tracker`);
+        taskResolvers.forEach((_, item) => lines.push(...itemLines('resolver', item)));
+    }
+    const related = rowsOf('capability', 0);
+    if (related.length > 0) {
+        lines.push('  related settings of the gate commands and the task content resolver:');
+        for (const r of related)
+            lines.push(renderSurfaceRow(r));
     }
     for (const line of instructionLines)
         lines.push(line);
@@ -1414,11 +2106,16 @@ module.exports = {
     // ADR-2363 D5 (#3248): the instruction-surface collector, exported for independent testability —
     // same rationale as `collectReviewerLaneSurfaces` above.
     collectInstructionSurfaces,
+    // #7971: the gate-command and task-content-resolver collectors.
+    collectGateCommandSurfaces,
+    collectTaskResolverSurfaces,
     checkReservedNamespace,
     evaluateSourceAllowed,
     checkEngines,
     evaluateInstallTrust,
     executableSetChanged,
+    // #7971: the typed values behind the gate, resolver and lane config lines of the summary.
+    disclosureRows,
     summarizeDisclosure,
     // ADR-2363 D3/D5 (#3248): the instruction-surface section of the consent summary, exported so
     // callers/tests can assert on it directly — see `summarizeInstructionSurfaces`'s own JSDoc.
@@ -1426,6 +2123,8 @@ module.exports = {
     // #3248: the consent-prompt escaping/bounding helper, exported so tests can assert directly that
     // control characters (newline, ESC, bidi overrides, etc.) never reach a rendered prompt line.
     renderValueForPrompt,
+    // #7971: exported so a test can assert where a match of the backslash escape starts.
+    BACKSLASHES_BEFORE_UNSAFE_RE,
     // #1459: the consent-binding signature (single source of truth for loader + lifecycle consent).
     disclosureSignature,
     signatureForManifest,

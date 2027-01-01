@@ -2,7 +2,7 @@
 /**
  * Context Bridge rule (#6430): one code, W032, reporting that a plugin-only Claude Code install has no context
  * warnings. The plugin registers `gsd-context-monitor.js` (`hooks/hooks.json`) but not the statusline that feeds
- * it: the monitor reads the bridge file `/tmp/claude-ctx-{session_id}.json`, and `gsd-statusline.js` is its only
+ * it: the monitor reads the bridge file `claude-ctx-{session_id}.json`, and `gsd-statusline.js` is its only
  * writer, so the 35% and 25% remaining warnings never fire and nothing says so. The maintainer chose to disclose
  * the gap rather than ship a plugin statusLine or a monitor fallback signal; the opt-in hooks that only
  * `bin/install.js` registers share the gap (named in the remedy).
@@ -31,6 +31,7 @@ const { claudeSettingsLayers } = configLoader;
 const runtime_homes_cjs_1 = require("../runtime-homes.cjs");
 const package_identity_cjs_1 = require("../package-identity.cjs");
 const project_context_cjs_1 = require("../project-context.cjs");
+const gsd_hook_call_cjs_1 = require("../gsd-hook-call.cjs");
 /** The gsd-core plugin's key in `enabledPlugins` is `<name>@<marketplace>`. */
 const PLUGIN_KEY_RE = /^gsd-core(?:@|$)/;
 /** Bounds for the skills-dir plugin scan: a plugin.json is small, and a skills directory holds a handful of entries. */
@@ -72,6 +73,16 @@ function skillsDirPluginPresent(configDir) {
     }
     return false;
 }
+/**
+ * #7539: whether the statusLine runs GSD's statusline, alone or as one part of a longer command (`… | cut -c1-80`):
+ * for this advisory rule that is enough, while naming the script is not.
+ */
+function runsStatusline(hook, installDir) {
+    const command = typeof hook['command'] === 'string' ? hook['command'] : '';
+    const parts = command.split(/&&|\|\|?|;|\n/).map((part) => part.replace(/\s\d*>{1,2}\s*[^\s>]+/g, ''));
+    return [hook, ...parts.map((part) => ({ command: part }))]
+        .some((call) => (0, gsd_hook_call_cjs_1.gsdHookCallFile)(call, { installDir }) === 'gsd-statusline.js');
+}
 function checkContextBridge(snapshot) {
     let pluginEnabled = false;
     let statuslineWired = false;
@@ -81,9 +92,10 @@ function checkContextBridge(snapshot) {
         const configDir = (0, runtime_homes_cjs_1.getGlobalConfigDir)('claude');
         // Claude Code's precedence, lowest first: user, project, local. A later scope overrides an earlier one per
         // `enabledPlugins` key, and its `statusLine` replaces the earlier one. (Managed settings are not read.)
-        const files = claudeSettingsLayers((0, project_context_cjs_1.contextForRoot)(snapshot.cwd), configDir).map((layer) => layer.file).reverse();
+        const files = claudeSettingsLayers((0, project_context_cjs_1.resolveProjectContext)(snapshot.cwd, { explicit: snapshot.cwd }), configDir).map((layer) => layer.file).reverse();
         const enabled = new Map();
-        let statusLineCommand = null;
+        // The statusLine in effect, and the config folder of the file that sets it.
+        let line = null;
         for (const file of files) {
             const settings = readSettings(file);
             if (settings === null)
@@ -97,8 +109,7 @@ function checkContextBridge(snapshot) {
             }
             const statusLine = settings['statusLine'];
             if (statusLine !== null && typeof statusLine === 'object') {
-                const command = statusLine['command'];
-                statusLineCommand = typeof command === 'string' ? command : null;
+                line = { hook: statusLine, installDir: node_path_1.default.dirname(file) };
             }
         }
         for (const [key, value] of enabled) {
@@ -107,7 +118,7 @@ function checkContextBridge(snapshot) {
         }
         if (!pluginEnabled)
             pluginEnabled = skillsDirPluginPresent(configDir);
-        statuslineWired = statusLineCommand !== null && statusLineCommand.includes('gsd-statusline');
+        statuslineWired = line !== null && runsStatusline(line.hook, line.installDir);
     }
     catch {
         // Advisory rule: an unresolvable runtime or any other unexpected failure is no finding, never a thrown
@@ -121,7 +132,7 @@ function checkContextBridge(snapshot) {
             code: 'W032',
             severity: SEVERITY.WARNING,
             message: 'Context warnings are inactive: the gsd-core Claude Code plugin registers the context monitor hook but not the ' +
-                'statusline that writes the metrics it reads (/tmp/claude-ctx-{session_id}.json), so the 35% and 25% remaining ' +
+                'statusline that writes the metrics it reads (claude-ctx-{session_id}.json in the context folder), so the 35% and 25% remaining ' +
                 'warnings never fire. The opt-in hooks (hooks.workflow_guard, hooks.community, graphify.auto_update) are registered ' +
                 'only by the npm installer and are inactive on a plugin-only install too.',
             remedy: adviseRemedy(`Install the statusline and the opt-in hooks with the npm installer: npx ${package_identity_cjs_1.PACKAGE_NAME}@latest --global ` +

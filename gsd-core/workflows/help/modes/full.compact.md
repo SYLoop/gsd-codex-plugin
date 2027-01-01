@@ -19,7 +19,7 @@ Not sure where to start? `/gsd:next` reads your project state and routes you to 
 
 ### Smart Entry
 
-**`/gsd:next`** — State-aware front door. Detects your situation via `gsd-tools smart-entry` (no-project, paused, blocked, planning, executing, needs-verify, idle, complete, …) and shows a menu with one recommended action. Launcher only; falls back to `/gsd:progress`.
+**`/gsd:next`** — State-aware front door. Detects your situation via `gsd_run smart-entry` (no-project, paused, blocked, planning, executing, needs-verify, idle, complete, …) and shows a menu with one recommended action. Launcher only. Falls back to `/gsd:progress`.
 
 Usage: `/gsd:next`
 
@@ -37,7 +37,7 @@ npx @opengsd/gsd-core@latest
 
 ### Project Initialization
 
-**`/gsd:new-project`** — Unified flow from idea to ready-for-planning: deep questioning, optional domain research (4 parallel researchers), requirements with v1/v2/out-of-scope scoping, roadmap with phase breakdown. Creates `.planning/`: `PROJECT.md`, `config.json`, `research/`, `REQUIREMENTS.md`, `ROADMAP.md`, `STATE.md`.
+**`/gsd:new-project`** — Unified flow from idea to ready-for-planning: deep questioning, optional domain research (4 parallel researchers), requirements with v1/v2/out-of-scope scoping, roadmap with phase breakdown. GSD creates `.planning/`: `PROJECT.md`, `config.json`, `research/`, `REQUIREMENTS.md`, `ROADMAP.md`, `STATE.md`.
 
 Usage: `/gsd:new-project`
 
@@ -104,7 +104,7 @@ Usage: `/gsd:fast "fix the typo in README"`
 
 Usage: `/gsd:phase "Add admin dashboard"`
 
-**`/gsd:phase --insert <after> <description>`** — Inserts a decimal phase (e.g. 7.1) between existing phases for discovered mid-milestone work.
+**`/gsd:phase --insert <after> [--sibling] <description>`** — Inserts a decimal phase (e.g. 7.1) between existing phases for discovered mid-milestone work. After a decimal phase it nests by default (15.2 -> 15.2.1); `--sibling` joins the parent level (15.3); bracket phase ids refuse a nested insert after a decimal phase (use `--sibling`).
 
 Usage: `/gsd:phase --insert 7 "Fix critical auth bug"`
 Result: Creates Phase 7.1
@@ -141,9 +141,13 @@ Usage: `/gsd:progress --next --auto`
 
 Usage: `/gsd:resume-work`
 
-**`/gsd:pause-work [--report] [--role <text>]`** — Creates a per-session handoff and a `.continue-here` file, updates STATE.md's session-continuity section. `--role` pauses under a named role another session can resume. `--report` also writes a post-session summary to `.planning/reports/`.
+**`/gsd:pause-work [--report] [--request-now | --keep-session] [--role <text>]`** — Creates a per-session handoff and a `.continue-here` file, updates STATE.md's session-continuity section. `--role` pauses under a named role another session can resume. `--report` also writes a post-session summary to `.planning/reports/`. With autopause on (Claude Code), `--request-now` arms a pause for the next stop and `--keep-session` pauses without the clear.
 
 Usage: `/gsd:pause-work`
+
+**`/gsd:autopause [status | request | keep | logs]`** — Operates the opt-in autopause capability (Claude Code): status of the unattended pause, clear and resume cycle, request a pause at the next stop, keep this session out of the clear, list recent records.
+
+Usage: `/gsd:autopause status`
 
 ### Debugging
 
@@ -202,7 +206,7 @@ Usage: `/gsd:ship 4` or `/gsd:ship 4 --draft`
 
 ---
 
-**`/gsd:review --phase N [--claude] [--codex] [--coderabbit] [--opencode] [--qwen] [--cursor] [--agy] [--all] [--cycle-summary]`** — Detects available external AI CLIs, each independently reviews the phase's plans with the same structured prompt (CodeRabbit reviews the live diff, up to ~5 min), produces REVIEWS.md with consensus. Feed back via `/gsd:plan-phase N --reviews`.
+**`/gsd:review --phase N [--claude] [--codex] [--coderabbit] [--opencode] [--qwen] [--cursor] [--agy] [--all] [--plans <id,...> | --gaps | --unexecuted] [--cycle-summary]`** — Detects available external AI CLIs, each independently reviews the phase's plans with the same structured prompt (CodeRabbit reviews the live diff, up to ~5 min), produces REVIEWS.md with consensus. `--plans`/`--gaps`/`--unexecuted` review a subset and keep earlier findings for the rest. Feed back via `/gsd:plan-phase N --reviews`.
 
 Usage: `/gsd:review --phase 3 --all`
 
@@ -240,7 +244,7 @@ Usage: `/gsd:audit-milestone`
 
 ### Configuration
 
-**`/gsd:settings`** — Interactively toggles researcher/plan-checker/verifier agents and the model profile (quality/balanced/budget/inherit); updates `{planning_root}/config.json`.
+**`/gsd:settings`** — Interactively toggles researcher/plan-checker/verifier agents and the model profile (quality/balanced/budget/inherit); GSD updates `{planning_root}/config.json`.
 
 Usage: `/gsd:settings`
 
@@ -263,7 +267,7 @@ Usage: `/gsd:cleanup`
 Usage: `/gsd:help debug`
 Usage: `/gsd:help --brief debug`
 
-**`/gsd:update [--sync] [--reapply] [--next | --rc]`** — Shows installed-vs-latest, changelog since your version, breaking changes, confirms before installing. `--sync` syncs managed skills across runtime roots; `--reapply` reapplies local modifications post-update; `--next`/`--rc` installs from the `@next` RC dist-tag (ADR #660) instead of `@latest`.
+**`/gsd:update [--sync] [--reapply] [--next | --rc]`** — Shows installed-vs-latest, changelog since your version, breaking changes, confirms before installing. `--sync --from <runtime> --to <runtime>` checks the managed skills of one runtime. It writes no file, also with `--apply` (default `--dry-run`). `--reapply` reapplies local modifications post-update. `--next`/`--rc` installs from the `@next` RC dist-tag (ADR #660) instead of `@latest`.
 
 Usage: `/gsd:update`
 
@@ -330,12 +334,12 @@ Every command below is also a live `/gsd-*` slash command, grouped by purpose.
 
 Six skills for two-stage hierarchical routing across 60+ skills; invoke directly to browse a category interactively:
 
-- **`/gsd-context`** — Codebase intelligence (map, graphify, docs, learnings, mempalace).
-- **`/gsd-ideate`** — Exploration/capture (explore, sketch, spike, spec, capture).
-- **`/gsd-manage`** — Configuration/workspace (workstreams, thread, update, ship, inbox).
-- **`/gsd-project`** — Project-lifecycle (milestones, audits, summary).
-- **`/gsd-quality`** — Quality gates (code review, debug, audit, security, eval, ui).
-- **`/gsd-workflow`** — Phase pipeline (discuss, plan, execute, verify, phase, progress).
+- **`/gsd:ns-context`** — Codebase intelligence (map, graphify, docs, learnings, mempalace).
+- **`/gsd:ns-ideate`** — Exploration/capture (explore, sketch, spike, spec, capture).
+- **`/gsd:ns-manage`** — Configuration/workspace (workstreams, thread, update, ship, inbox).
+- **`/gsd:ns-project`** — Project-lifecycle (milestones, audits, summary).
+- **`/gsd:ns-review`** — Quality gates (code review, debug, audit, security, eval, ui).
+- **`/gsd:ns-workflow`** — Phase pipeline (discuss, plan, execute, verify, phase, progress).
 
 ## Files & Structure
 
@@ -358,14 +362,14 @@ Six skills for two-stage hierarchical routing across 60+ skills; invoke directly
 
 ## Workflow Modes
 
-Set during `/gsd:new-project`, changeable anytime in `{planning_root}/config.json`:
+Chosen during `/gsd:new-project`; the user can edit them anytime in `{planning_root}/config.json`:
 
 - **Interactive** — confirms each major decision, pauses at checkpoints, more guidance.
 - **YOLO** — auto-approves most decisions, executes without confirmation, stops only for critical checkpoints.
 
 ## Planning Configuration
 
-`{planning_root}/config.json`:
+How planning artifacts are managed is stored in `{planning_root}/config.json`:
 
 - **`planning.commit_docs`** (default `true`) — `false` keeps planning artifacts local-only (add `.planning/` to `.gitignore`); useful for OSS/client projects wanting private planning.
 - **`planning.search_gitignored`** (default `false`) — `true` adds `--no-ignore` to broad ripgrep searches when `.planning/` is gitignored.

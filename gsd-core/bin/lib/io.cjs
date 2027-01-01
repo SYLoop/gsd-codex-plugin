@@ -15,14 +15,18 @@ const node_fs_1 = __importDefault(require("node:fs"));
 const node_os_1 = __importDefault(require("node:os"));
 const node_path_1 = __importDefault(require("node:path"));
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
+const package_identity_cjs_1 = require("./package-identity.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #7975: export= module
+const privateTemp = require("./private-temp.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cliExitModule = require("./cli-exit.cjs");
 const { setJsonErrorMode, getJsonErrorMode, EXIT_ENVELOPE_REASON, ExitError, setPendingOutcome, projectOutcome, getContractVersion, } = cliExitModule;
 // ─── Temp-file helpers (needed by output()) ──────────────────────────────────
 /**
- * Dedicated GSD temp directory: path.join(os.tmpdir(), 'gsd').
- * Created on first use. Keeps GSD temp files isolated from the system
- * temp directory so reap scans only GSD files (#1975).
+ * Dedicated GSD temp directory: the private `gsd` folder below os.tmpdir()
+ * (see private-temp.cts), path.join(os.tmpdir(), 'gsd') in the usual case.
+ * Keeps GSD temp files isolated from the system temp directory so reap scans
+ * only GSD files (#1975). This question makes no folder.
  *
  * Resolved on each use, never once at load (#6333): os.tmpdir() follows
  * TMPDIR / TEMP / TMP, and a process that runs more than one command (the
@@ -30,10 +34,16 @@ const { setJsonErrorMode, getJsonErrorMode, EXIT_ENVELOPE_REASON, ExitError, set
  * command's temp root for every later one.
  */
 function gsdTempDir() {
-    return node_path_1.default.join(node_os_1.default.tmpdir(), 'gsd');
+    return privateTemp.privateTempDir('gsd', { create: false }) ?? node_path_1.default.join(node_os_1.default.tmpdir(), 'gsd');
 }
+/** Make the GSD temp directory and return it; ends with error() when there is no private folder. */
 function ensureGsdTempDir() {
-    (0, shell_command_projection_cjs_1.platformEnsureDir)(gsdTempDir());
+    try {
+        return privateTemp.privateTempDir('gsd');
+    }
+    catch (err) {
+        error(err.message);
+    }
 }
 /**
  * Remove stale gsd-* temp files/dirs older than maxAgeMs (default: 5 minutes).
@@ -45,16 +55,18 @@ function ensureGsdTempDir() {
  */
 function reapStaleTempFiles(prefix = 'gsd-', { maxAgeMs = 5 * 60 * 1000, dirsOnly = false } = {}) {
     try {
-        ensureGsdTempDir();
         const now = Date.now();
-        const tempDir = gsdTempDir();
+        // Cleanup never makes a folder, and judges a link by the link itself.
+        const tempDir = privateTemp.privateTempDir('gsd', { create: false });
+        if (tempDir === null)
+            return;
         const entries = node_fs_1.default.readdirSync(tempDir);
         for (const entry of entries) {
             if (!entry.startsWith(prefix))
                 continue;
             const fullPath = node_path_1.default.join(tempDir, entry);
             try {
-                const stat = node_fs_1.default.statSync(fullPath);
+                const stat = node_fs_1.default.lstatSync(fullPath);
                 if (now - stat.mtimeMs > maxAgeMs) {
                     if (stat.isDirectory()) {
                         node_fs_1.default.rmSync(fullPath, { recursive: true, force: true });
@@ -333,8 +345,7 @@ function output(result, raw, rawValue) {
         // Write to tmpfile and output the path prefixed with @file: so callers can detect it.
         if (json.length > 50000) {
             reapStaleTempFiles();
-            ensureGsdTempDir();
-            const tmpPath = node_path_1.default.join(gsdTempDir(), `gsd-${Date.now()}.json`);
+            const tmpPath = node_path_1.default.join(ensureGsdTempDir(), `gsd-${Date.now()}.json`);
             (0, shell_command_projection_cjs_1.platformWriteSync)(tmpPath, json);
             data = '@file:' + tmpPath;
         }
@@ -398,6 +409,17 @@ const ERROR_REASON = Object.freeze({
     CONFIG_NO_FILE: 'config_no_file',
     CONFIG_PARSE_FAILED: 'config_parse_failed',
     CONFIG_INVALID_KEY: 'config_invalid_key',
+    // config-save-defaults (#5681): $GSD_HOME/.gsd/defaults.json exists but is not
+    // a readable JSON object (refused, left as it was); the write failed; the
+    // installer lock on .gsd/ could not be taken; or it could not be released
+    // after a save that landed (the error carries saved/created/path).
+    CONFIG_DEFAULTS_INVALID: 'config_defaults_invalid',
+    CONFIG_DEFAULTS_WRITE_FAILED: 'config_defaults_write_failed',
+    CONFIG_DEFAULTS_LOCK_UNAVAILABLE: 'config_defaults_lock_unavailable',
+    CONFIG_DEFAULTS_LOCK_RELEASE_FAILED: 'config_defaults_lock_release_failed',
+    // #7517: the lock that guards a .planning file could not be taken: a running process holds it, it cannot be
+    // read, or it cannot be created. Nothing is written.
+    LOCK_UNAVAILABLE: 'lock_unavailable',
     // SDK / gsd-tools dispatch
     SDK_FAIL_FAST: EXIT_ENVELOPE_REASON,
     SDK_UNKNOWN_COMMAND: 'sdk_unknown_command',
@@ -453,6 +475,43 @@ const ERROR_REASON = Object.freeze({
     // state begin-phase --plans (#6399): STATE.md carries no `Total Plans in Phase` field and no `Plan:` line to hold the
     // count, so the command refuses before any write instead of exiting 0 without recording it.
     STATE_PLANS_NO_LINE: 'plans_no_line',
+    // init.quick --resume (#6530): no quick task directory is named `<quick_id>-<slug>` (or legacy
+    // `YYYYMMDD-<slug>` / `NNN-<slug>`), or more than one is; the ambiguity carries the candidates in `matches`.
+    QUICK_RESUME_NOT_FOUND: 'quick_resume_not_found',
+    QUICK_RESUME_AMBIGUOUS: 'quick_resume_ambiguous',
+    // loop render-hooks --context quick and quick-tasks-task-json (#6533): no task directory for the quick id, or more
+    // than one; the directory, TASK.json or the description on stdin cannot be read; TASK.json is already there; a write failed.
+    QUICK_TASK_DIR_NOT_FOUND: 'quick_task_dir_not_found',
+    QUICK_TASK_DIR_AMBIGUOUS: 'quick_task_dir_ambiguous',
+    QUICK_TASK_UNREADABLE: 'quick_task_unreadable',
+    QUICK_TASK_FILE_EXISTS: 'quick_task_file_exists',
+    QUICK_TASK_WRITE_FAILED: 'quick_task_write_failed',
+    // review-scope select|carry (#4863): a named plan id no plan has, a short id two plans share, an empty derived selection, a phase dir or REVIEWS.md that cannot be read, two plan files whose ids are the same after Unicode normalization.
+    REVIEW_SCOPE_PLAN_NOT_FOUND: 'review_scope_plan_not_found',
+    REVIEW_SCOPE_PLAN_AMBIGUOUS: 'review_scope_plan_ambiguous',
+    REVIEW_SCOPE_PLAN_NAME_CLASH: 'review_scope_plan_name_clash',
+    REVIEW_SCOPE_EMPTY: 'review_scope_empty',
+    REVIEW_SCOPE_UNREADABLE: 'review_scope_unreadable',
+    // review-scope append (#4863): the REVIEWS.md or block it is given cannot take the carried block (a marker outside a code block, an unclosed code block, a missing file, a result that would not read back).
+    REVIEW_SCOPE_APPEND_REFUSED: 'review_scope_append_refused',
+    // review-scope append (#4863): the checks passed but REVIEWS.md could not be written back.
+    REVIEW_SCOPE_WRITE_FAILED: 'review_scope_write_failed',
+    // The verb belongs to the other launcher (#7875, ADR-7874 D7).
+    WRONG_LAUNCHER: 'wrong_launcher',
+    // The run context (#7877, ADR-7874 D1 to D4): the argument grammar and the run record.
+    UNKNOWN_WORKFLOW: 'unknown_workflow',
+    UNKNOWN_FLAG: 'unknown_flag',
+    FLAG_NEEDS_VALUE: 'flag_needs_value',
+    FLAG_CONFLICT: 'flag_conflict',
+    MISSING_ARGUMENT: 'missing_argument',
+    UNEXPECTED_ARGUMENT: 'unexpected_argument',
+    INVALID_ARGUMENT: 'invalid_argument',
+    RUN_NOT_FOUND: 'run_not_found',
+    RUN_UNUSABLE: 'run_unusable',
+    RESUME_CONFLICT: 'resume_conflict',
+    PHASE_MOVED: 'phase_moved',
+    UNSAFE_PHASE_FOLDER: 'unsafe_phase_folder',
+    UNKNOWN_RUN_KEY: 'unknown_run_key',
     // generic
     USAGE: 'usage',
     UNKNOWN: 'unknown',
@@ -503,24 +562,103 @@ const ERROR_REASON = Object.freeze({
  * controls (U+007F–U+009F), the line/paragraph separators (U+2028–U+2029),
  * zero-width and directional marks (U+200B–U+200F), the bidi embeddings and
  * overrides (U+202A–U+202E), the bidi isolates (U+2066–U+2069) and the BOM
- * (U+FEFF). Each is escaped as `\uXXXX` so the token reads exactly as its
- * code points are, whoever renders it.
+ * (U+FEFF); (#7392) the soft hyphen (U+00AD), the Arabic letter mark (U+061C),
+ * the Mongolian vowel separator (U+180E), the invisible operators and deprecated
+ * format characters (U+2060–U+2064, U+206B–U+206F), the interlinear annotation
+ * marks (U+FFF9–U+FFFB) and the tag characters (U+E0000–U+E007F); the combining
+ * grapheme joiner (U+034F), the Hangul fillers (U+115F–U+1160, U+3164, U+FFA0),
+ * the Mongolian variation selectors (U+180B–U+180D, U+180F), the musical
+ * format controls (U+1D173–U+1D17A) and the variation selector supplement
+ * (U+E0100–U+E01EF). Each is escaped as `\uXXXX` (a pair of them outside the
+ * BMP) so the token reads exactly as its code points are, whoever renders it.
+ * U+FE00–U+FE0F stay raw because emoji use them, and so does the blank Braille
+ * pattern (U+2800), U+2065 and U+206A, which the #5118 boundary test pins as raw.
  */
 const INVISIBLE_OR_BIDI_RANGES = [
     [0x7f, 0x9f],
+    [0xad, 0xad],
+    [0x34f, 0x34f],
+    [0x61c, 0x61c],
+    [0x115f, 0x1160],
+    [0x180b, 0x180f],
     [0x2028, 0x2029],
     [0x200b, 0x200f],
     [0x202a, 0x202e],
+    [0x2060, 0x2064],
     [0x2066, 0x2069],
+    [0x206b, 0x206f],
+    [0x3164, 0x3164],
     [0xfeff, 0xfeff],
+    [0xffa0, 0xffa0],
+    [0xfff9, 0xfffb],
+    [0x1d173, 0x1d17a],
+    [0xe0000, 0xe007f],
+    [0xe0100, 0xe01ef],
 ];
 /** Code points as `\uXXXX` escape text (source stays ASCII; no literal invisible characters). */
 function toUnicodeEscape(codePoint) {
     return `\\u${codePoint.toString(16).padStart(4, '0')}`;
 }
-const INVISIBLE_OR_BIDI_RE = new RegExp(`[${INVISIBLE_OR_BIDI_RANGES.map(([lo, hi]) => `${toUnicodeEscape(lo)}-${toUnicodeEscape(hi)}`).join('')}]`, 'g');
+const INVISIBLE_OR_BIDI_RE = new RegExp(`[${INVISIBLE_OR_BIDI_RANGES.map(([lo, hi]) => `\\u{${lo.toString(16)}}-\\u{${hi.toString(16)}}`).join('')}]`, 'gu');
+/** One `INVISIBLE_OR_BIDI_RE` match as escape text, one `\uXXXX` per UTF-16 code unit. */
+function escapeInvisible(match) {
+    return Array.from({ length: match.length }, (_, i) => toUnicodeEscape(match.charCodeAt(i))).join('');
+}
 function formatDiagnosticToken(value) {
-    return JSON.stringify(value).replace(INVISIBLE_OR_BIDI_RE, (ch) => toUnicodeEscape(ch.charCodeAt(0)));
+    return JSON.stringify(value).replace(INVISIBLE_OR_BIDI_RE, escapeInvisible);
+}
+/**
+ * Text that a workflow cannot safely put into shell text (#7976, ADR-7874 D3 point 8): a backtick, a
+ * quotation mark, an apostrophe, a backslash, a line break, NUL or a dollar sign. Between double
+ * quotes the shell also changes `$NAME`, `$1` and `$$`, so no `$` arrives as written.
+ */
+const SHELL_UNSAFE_TEXT_RE = /[`'"\\\n\r\0$]/;
+function isShellUnsafeText(value) {
+    return SHELL_UNSAFE_TEXT_RE.test(value);
+}
+/** The refusal of such a value: what it is, the value, the characters that are not permitted, and the remedy. */
+function shellUnsafeMessage(what, value, remedy) {
+    return `${what} ${formatDiagnosticToken(value)} is not permitted. It must not contain a backtick, a quotation mark, `
+        + `an apostrophe, a backslash, a line break, a NUL character or a dollar sign. ${remedy}`;
+}
+/** Refuse the command when the value is such text. */
+function refuseShellUnsafeText(what, value, remedy) {
+    if (isShellUnsafeText(value))
+        error(shellUnsafeMessage(what, value, remedy), ERROR_REASON.USAGE);
+}
+/** Characters that `git check-ref-format` permits in no branch name (#7976). The backslash is shell text above. */
+const NOT_IN_BRANCH_NAME_RE = /[\x00-\x20\x7f~^:?*[]/;
+/** The refusal of such a branch name. */
+function branchNameMessage(what, value, remedy) {
+    return `${what} ${formatDiagnosticToken(value)} is not permitted. git does not permit this character in a branch name. ${remedy}`;
+}
+/** Refuse the command when the branch name has such a character. */
+function refuseBranchNameText(what, value, remedy) {
+    if (NOT_IN_BRANCH_NAME_RE.test(value))
+        error(branchNameMessage(what, value, remedy), ERROR_REASON.USAGE);
+}
+/**
+ * A value from argv for a message that prints it bare or inside quotes of its own: unchanged, unless it
+ * holds a control or invisible character, which is then shown escaped. A quote or a backslash (a
+ * Windows path) does not change it.
+ */
+function printableArg(value) {
+    const escaped = formatDiagnosticToken(value).slice(1, -1);
+    return escaped.replace(/\\(["\\])/g, '$1') === value ? value : escaped;
+}
+/**
+ * A whole message that can hold the text of another program or of a file. Its line breaks stay, and each
+ * line after the first is indented, so that such text cannot pass as a message of its own. A control or
+ * invisible character (a lone carriage return too) is shown escaped. Quotes and backslashes stay.
+ * For one value (a path, an id), use `printableArg`.
+ */
+function printableMessage(message) {
+    return message
+        .split(/\r?\n/)
+        .map((line) => line
+        .replace(/\p{Cc}/gu, (char) => JSON.stringify(char).slice(1, -1))
+        .replace(INVISIBLE_OR_BIDI_RE, escapeInvisible))
+        .join('\n  ');
 }
 /**
  * Map an ERROR_REASON wire value onto a declared outcome name (#3912,
@@ -546,18 +684,35 @@ const REASON_TO_OUTCOME = Object.freeze({
     [ERROR_REASON.SDK_MISSING_ARG]: 'USAGE',
     [ERROR_REASON.GRAPHIFY_INVALID_QUERY]: 'USAGE',
     [ERROR_REASON.USAGE]: 'USAGE',
+    [ERROR_REASON.WRONG_LAUNCHER]: 'USAGE',
     [ERROR_REASON.PHASE_ID_COLLISION]: 'USAGE',
     [ERROR_REASON.AMBIGUOUS_PHASE_OWNER]: 'USAGE',
     [ERROR_REASON.PHASE_NAMING_NOT_CUSTOM]: 'USAGE',
+    // #6530: the slug names two task directories; the caller must disambiguate, like AMBIGUOUS_PHASE_OWNER.
+    [ERROR_REASON.QUICK_RESUME_AMBIGUOUS]: 'USAGE',
+    // #4863: a short plan id (the text after a plan id's last `-`) that two plans share; the caller must name the full id.
+    [ERROR_REASON.REVIEW_SCOPE_PLAN_AMBIGUOUS]: 'USAGE',
     // A specific, named thing does not exist / nothing was there to find —
     // genuine, known emptiness rather than a broken prerequisite.
     [ERROR_REASON.CONFIG_KEY_NOT_FOUND]: 'NO_INPUT',
+    // #6530: no quick task has that slug — a named thing that does not exist.
+    [ERROR_REASON.QUICK_RESUME_NOT_FOUND]: 'NO_INPUT',
+    // #6533: the quick id has no task directory.
+    [ERROR_REASON.QUICK_TASK_DIR_NOT_FOUND]: 'NO_INPUT',
+    // #4863: a named plan id no plan has, or a scope filter that selects no plan.
+    [ERROR_REASON.REVIEW_SCOPE_PLAN_NOT_FOUND]: 'NO_INPUT',
+    [ERROR_REASON.REVIEW_SCOPE_EMPTY]: 'NO_INPUT',
     [ERROR_REASON.SUMMARY_NO_PLANNING]: 'NO_INPUT',
     [ERROR_REASON.WORKSTREAM_MODE_NONE_ACTIVE]: 'NO_INPUT',
     // A prerequisite is absent, unreadable, or otherwise not in a state the
     // run could proceed from — distinct from NO_INPUT's genuine emptiness.
     [ERROR_REASON.CONFIG_NO_FILE]: 'UNAVAILABLE',
     [ERROR_REASON.CONFIG_PARSE_FAILED]: 'UNAVAILABLE',
+    [ERROR_REASON.CONFIG_DEFAULTS_INVALID]: 'UNAVAILABLE',
+    [ERROR_REASON.CONFIG_DEFAULTS_WRITE_FAILED]: 'UNAVAILABLE',
+    [ERROR_REASON.CONFIG_DEFAULTS_LOCK_UNAVAILABLE]: 'UNAVAILABLE',
+    [ERROR_REASON.CONFIG_DEFAULTS_LOCK_RELEASE_FAILED]: 'UNAVAILABLE',
+    [ERROR_REASON.LOCK_UNAVAILABLE]: 'UNAVAILABLE',
     [ERROR_REASON.PHASE_NOT_FOUND]: 'UNAVAILABLE',
     [ERROR_REASON.PHASE_VERIFICATION_INCOMPLETE]: 'UNAVAILABLE',
     [ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE]: 'UNAVAILABLE',
@@ -586,6 +741,20 @@ const REASON_TO_OUTCOME = Object.freeze({
     // the reader accepts — a broken prerequisite of the query, the same shape
     // as SUMMARY_EXTRACT_UNPARSEABLE just above.
     [ERROR_REASON.VERIFICATION_STATUS_INVALID]: 'UNAVAILABLE',
+    // #4863: the phase directory or REVIEWS.md could not be read — a broken prerequisite.
+    [ERROR_REASON.REVIEW_SCOPE_UNREADABLE]: 'UNAVAILABLE',
+    // #6533: two directories hold the quick id, or the task's directory or files cannot be read. The argv is right; the project is not.
+    [ERROR_REASON.QUICK_TASK_DIR_AMBIGUOUS]: 'UNAVAILABLE',
+    [ERROR_REASON.QUICK_TASK_UNREADABLE]: 'UNAVAILABLE',
+    // #4863: two plan files whose ids are the same after Unicode normalization. It involves no argv, so it is not USAGE: the phase directory is the broken prerequisite, as for REVIEW_SCOPE_UNREADABLE.
+    [ERROR_REASON.REVIEW_SCOPE_PLAN_NAME_CLASH]: 'UNAVAILABLE',
+    // #4863: an input document the command cannot accept, the same shape as VERIFICATION_STATUS_INVALID above.
+    [ERROR_REASON.REVIEW_SCOPE_APPEND_REFUSED]: 'UNAVAILABLE',
+    // #4863: the write itself failed; no other write failure here has a closer fit than the honest FAIL default.
+    [ERROR_REASON.REVIEW_SCOPE_WRITE_FAILED]: 'FAIL',
+    // #6533: the task file is written once, and its write can fail.
+    [ERROR_REASON.QUICK_TASK_FILE_EXISTS]: 'FAIL',
+    [ERROR_REASON.QUICK_TASK_WRITE_FAILED]: 'FAIL',
     // Self-failure: the run itself broke, not its inputs.
     [ERROR_REASON.SDK_FAIL_FAST]: 'INTERNAL',
     [ERROR_REASON.SECURITY_SCAN_FAILED]: 'INTERNAL',
@@ -593,19 +762,75 @@ const REASON_TO_OUTCOME = Object.freeze({
     [ERROR_REASON.HOOKS_OPT_OUT]: 'FAIL',
     // #6399: STATE.md has nowhere to record the plan count — a state-shape refusal with no better fit than FAIL.
     [ERROR_REASON.STATE_PLANS_NO_LINE]: 'FAIL',
+    [ERROR_REASON.UNKNOWN_WORKFLOW]: 'USAGE',
+    [ERROR_REASON.UNKNOWN_FLAG]: 'USAGE',
+    [ERROR_REASON.FLAG_NEEDS_VALUE]: 'USAGE',
+    [ERROR_REASON.FLAG_CONFLICT]: 'USAGE',
+    [ERROR_REASON.MISSING_ARGUMENT]: 'USAGE',
+    [ERROR_REASON.UNEXPECTED_ARGUMENT]: 'USAGE',
+    [ERROR_REASON.INVALID_ARGUMENT]: 'USAGE',
+    [ERROR_REASON.RUN_NOT_FOUND]: 'NO_INPUT',
+    [ERROR_REASON.RUN_UNUSABLE]: 'UNAVAILABLE',
+    [ERROR_REASON.RESUME_CONFLICT]: 'USAGE',
+    [ERROR_REASON.PHASE_MOVED]: 'UNAVAILABLE',
+    [ERROR_REASON.UNSAFE_PHASE_FOLDER]: 'UNAVAILABLE',
+    [ERROR_REASON.UNKNOWN_RUN_KEY]: 'USAGE',
     [ERROR_REASON.UNKNOWN]: 'FAIL',
 });
 function outcomeForReason(reason) {
     return REASON_TO_OUTCOME[reason] ?? 'FAIL';
 }
-function error(message, reason = ERROR_REASON.UNKNOWN, extra) {
+/**
+ * #5178: the `--json-errors` envelope line (`{ ok, reason, message }` + newline) in the
+ * same shape `error()` writes, for a verb that keeps its own exit code. One trailing
+ * newline on `message` is dropped so the line stays a single JSON object.
+ */
+function formatJsonErrorEnvelope(reason, message) {
+    return JSON.stringify({ ok: false, reason, message: message.replace(/\n$/, '') }) + '\n';
+}
+/**
+ * #5178: a verb's usage refusal. Under `--json-errors` it is one typed envelope line
+ * (reason `usage`); otherwise `text` is written unchanged. The verb keeps its own exit code.
+ */
+function writeUsageRefusal(write, text) {
+    write(getJsonErrorMode() ? formatJsonErrorEnvelope(ERROR_REASON.USAGE, text) : text);
+}
+let missingVerb = null;
+/**
+ * #7876: the dispatcher states, per call and before it dispatches, the verb that this version does not have;
+ * null when the call names one that it has. `error()` adds a line about it to an `SDK_UNKNOWN_COMMAND`
+ * message. This module does not find a version: it calls `readVersion` only when it writes that message.
+ */
+function setMissingVerb(missing) {
+    missingVerb = missing;
+}
+/** The added line, with its leading newline; empty when the dispatcher stated no missing verb. */
+function missingVerbLine() {
+    if (missingVerb === null)
+        return '';
+    let version = '';
+    try {
+        const read = missingVerb.readVersion();
+        // '0.0.0' is the reader's answer for a version that it cannot read.
+        if (read !== '0.0.0')
+            version = ` ${read}`;
+    }
+    catch { /* the line goes without a version: the original error must still come out */ }
+    return `\ngsd-core${version} does not have ${formatDiagnosticToken(missingVerb.verb)}. `
+        + `If the installed text is newer than the tools, update: npx -y ${package_identity_cjs_1.PACKAGE_NAME}@latest`;
+}
+function error(message, reason = ERROR_REASON.UNKNOWN, extra, exitStatus) {
+    const text = reason === ERROR_REASON.SDK_UNKNOWN_COMMAND ? message + missingVerbLine() : message;
     if (getJsonErrorMode()) {
-        const payload = JSON.stringify({ ok: false, reason, message, ...(extra || {}) }) + '\n';
+        const payload = JSON.stringify({ ok: false, reason, message: text, ...(extra || {}) }) + '\n';
         writeAllSync(2, payload);
     }
     else {
-        writeAllSync(2, 'Error: ' + message + '\n');
+        writeAllSync(2, 'Error: ' + text + '\n');
     }
+    // A refusal with a status of its own has it in each contract version (WRONG_LAUNCHER exits 2).
+    if (exitStatus !== undefined)
+        throw new ExitError(exitStatus);
     // #3912 (ADR-3889 §4): the declaration is version-gated HERE, not inside
     // projectOutcome — registered names are version-invariant there, so
     // routing every reason through it unconditionally would change v1 exit
@@ -633,7 +858,18 @@ module.exports = {
     setJsonErrorMode,
     getJsonErrorMode,
     error,
+    setMissingVerb,
+    writeUsageRefusal,
     formatDiagnosticToken,
+    isShellUnsafeText,
+    shellUnsafeMessage,
+    refuseShellUnsafeText,
+    branchNameMessage,
+    refuseBranchNameText,
+    printableArg,
+    printableMessage,
+    INVISIBLE_OR_BIDI_RE,
+    escapeInvisible,
     captureStdoutSyncWrites,
     captureStdoutMaybeSync,
     resolveAtFileOutput,

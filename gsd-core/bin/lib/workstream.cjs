@@ -28,15 +28,54 @@ const { toPosixPath, generateSlugInternal } = coreUtils;
 const roadmapParser = require("./roadmap-parser.cjs");
 const { getMilestoneInfo } = roadmapParser;
 const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #5120: an export= CommonJS module (withStateLock)
+const stateMod = require("./state.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningWorkspace = require("./planning-workspace.cjs");
-const { planningRoot, setActiveWorkstream, getActiveWorkstream } = planningWorkspace;
+const { planningRoot, setActiveWorkstream, getActiveWorkstream, sessionPointerProblem, assertSessionPointerWritable } = planningWorkspace;
 const workstream_name_policy_cjs_1 = require("./workstream-name-policy.cjs");
 const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const workstreamInventory = require("./workstream-inventory.cjs");
 const project_context_cjs_1 = require("./project-context.cjs");
 const { getOtherActiveWorkstreamInventories, inspectWorkstream, listWorkstreamInventories, } = workstreamInventory;
+const { withStateLock } = stateMod;
+/**
+ * #5120 (ADR-4629 guard roster): a move of a workstream's files runs inside ONE
+ * scope that holds the STATE.md lock on both the source and the destination directory's STATE.md,
+ * taken before the first rename and released after the last (rollback renames included). They are
+ * taken in one fixed order (by path).
+ */
+function withBothStateLocks(dirA, dirB, fn) {
+    const [first, second] = [node_path_1.default.join(dirA, 'STATE.md'), node_path_1.default.join(dirB, 'STATE.md')].sort();
+    return withStateLock(first, () => withStateLock(second, fn));
+}
+/**
+ * Rename one moved entry back. When another writer has created something at the old path meanwhile,
+ * both are left as they are and the entry is named as not returned (#5120).
+ */
+function returnEntry(current, oldPath, name, notReturned) {
+    try {
+        if ((0, shell_command_projection_cjs_1.entryTakenByAnother)(current, oldPath))
+            notReturned.push(name);
+        else
+            (0, shell_command_projection_cjs_1.retryRenameSync)(current, oldPath);
+    }
+    catch {
+        notReturned.push(name);
+    }
+}
+/**
+ * The error a failed move reports: the cause, plus what was not rolled back or was left behind.
+ */
+function moveFailure(cause, notReturned, leftIn, dirsLeft) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (notReturned.length === 0 && dirsLeft.length > 0)
+        return new Error(`${message}; left behind: ${dirsLeft.join(', ')}`, { cause });
+    if (notReturned.length === 0)
+        return cause instanceof Error ? cause : new Error(message);
+    return new Error(`${message}; NOT rolled back: ${notReturned.join(', ')} left in ${leftIn}`, { cause });
+}
 // ─── Migration ───────────────────────────────────────────────────────────────
 /**
  * Migrate flat .planning/ layout to workstream mode.
@@ -46,7 +85,6 @@ const { getOtherActiveWorkstreamInventories, inspectWorkstream, listWorkstreamIn
  */
 function migrateToWorkstreams(ctx, workstreamName) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'migrateToWorkstreams');
-    const cwd = ctx.projectRoot;
     try {
         (0, workstream_name_policy_cjs_1.assertValidActiveWorkstreamName)(workstreamName, 'Invalid workstream name for migration');
     }
@@ -56,7 +94,8 @@ function migrateToWorkstreams(ctx, workstreamName) {
     if ((0, workstream_name_policy_cjs_1.isReservedWorkstreamName)(workstreamName)) {
         throw new Error((0, workstream_name_policy_cjs_1.reservedWorkstreamNameMessage)(workstreamName));
     }
-    const baseDir = planningRoot(cwd);
+    const cwd = ctx.projectRoot;
+    const baseDir = planningRoot(ctx);
     const wsDir = node_path_1.default.join(baseDir, 'workstreams', workstreamName);
     if (node_fs_1.default.existsSync(node_path_1.default.join(baseDir, 'workstreams'))) {
         throw new Error('Already in workstream mode — .planning/workstreams/ exists');
@@ -69,32 +108,42 @@ function migrateToWorkstreams(ctx, workstreamName) {
     ];
     (0, shell_command_projection_cjs_1.platformEnsureDir)(wsDir);
     const filesMoved = [];
+    const notReturned = [];
+    let failure = null;
     try {
-        for (const item of toMove) {
-            const src = node_path_1.default.join(baseDir, item.name);
-            if (node_fs_1.default.existsSync(src)) {
-                const dest = node_path_1.default.join(wsDir, item.name);
-                (0, shell_command_projection_cjs_1.retryRenameSync)(src, dest);
-                filesMoved.push(item.name);
-            }
-        }
-    }
-    catch (err) {
-        for (const name of filesMoved) {
+        withBothStateLocks(baseDir, wsDir, () => {
             try {
-                (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(wsDir, name), node_path_1.default.join(baseDir, name));
+                for (const item of toMove) {
+                    const src = node_path_1.default.join(baseDir, item.name);
+                    if (node_fs_1.default.existsSync(src)) {
+                        (0, shell_command_projection_cjs_1.retryRenameSync)(src, node_path_1.default.join(wsDir, item.name));
+                        filesMoved.push(item.name);
+                    }
+                }
             }
-            catch { /* ignore */ }
-        }
+            catch (err) {
+                failure = err;
+                for (const name of [...filesMoved].reverse()) {
+                    returnEntry(node_path_1.default.join(wsDir, name), node_path_1.default.join(baseDir, name), name, notReturned);
+                }
+            }
+        });
+    }
+    catch (lockErr) {
+        failure = failure ?? lockErr;
+    }
+    if (failure !== null) {
         try {
-            node_fs_1.default.rmSync(wsDir, { recursive: true });
+            node_fs_1.default.rmdirSync(wsDir);
         }
-        catch { /* ignore */ }
+        catch { /* not empty, or already gone */ }
         try {
             node_fs_1.default.rmdirSync(node_path_1.default.join(baseDir, 'workstreams'));
         }
-        catch { /* ignore */ }
-        throw err;
+        catch { /* not empty, or already gone */ }
+        // .planning/workstreams is named too, since its presence refuses a retry.
+        const dirsLeft = [wsDir, node_path_1.default.join(baseDir, 'workstreams')].filter((d) => node_fs_1.default.existsSync(d)).map((d) => toPosixPath(node_path_1.default.relative(cwd, d)));
+        throw moveFailure(failure, notReturned, toPosixPath(node_path_1.default.relative(cwd, wsDir)), dirsLeft);
     }
     return { migrated: true, workstream: workstreamName, files_moved: filesMoved };
 }
@@ -112,7 +161,7 @@ function cmdWorkstreamCreate(ctx, name, options, raw) {
     if ((0, workstream_name_policy_cjs_1.isReservedWorkstreamName)(slug)) {
         error((0, workstream_name_policy_cjs_1.reservedWorkstreamNameMessage)(slug));
     }
-    const baseDir = planningRoot(cwd);
+    const baseDir = planningRoot(ctx);
     if (!node_fs_1.default.existsSync(baseDir)) {
         error(`.planning/ directory not found — run ${(0, runtime_slash_cjs_1.formatGsdSlash)('new-project', (0, runtime_slash_cjs_1.resolveRuntime)(cwd))} first`);
     }
@@ -122,6 +171,8 @@ function cmdWorkstreamCreate(ctx, name, options, raw) {
         output({ created: false, error: 'already_exists', workstream: slug, path: toPosixPath(node_path_1.default.relative(cwd, wsDir)) }, raw, undefined);
         return;
     }
+    // #7975: create ends with the pointer write; refuse before the first write.
+    assertSessionPointerWritable(ctx);
     const isFlatMode = !node_fs_1.default.existsSync(wsRoot);
     let migration = null;
     if (isFlatMode && options.migrate !== false) {
@@ -190,11 +241,14 @@ function cmdWorkstreamCreate(ctx, name, options, raw) {
         '**Resume File:** None',
         '',
     ].join('\n');
+    // #5120: written under the STATE.md lock, and the existence check is made under
+    // it too.
     const statePath = node_path_1.default.join(wsDir, 'STATE.md');
-    if (!node_fs_1.default.existsSync(statePath)) {
-        (0, shell_command_projection_cjs_1.platformWriteSync)(statePath, stateContent);
-    }
-    setActiveWorkstream(cwd, slug);
+    withStateLock(statePath, () => {
+        if (!node_fs_1.default.existsSync(statePath))
+            (0, shell_command_projection_cjs_1.platformWriteSync)(statePath, stateContent);
+    });
+    setActiveWorkstream(ctx, slug);
     const relPath = toPosixPath(node_path_1.default.relative(cwd, wsDir));
     output({
         created: true,
@@ -231,7 +285,6 @@ function cmdWorkstreamList(ctx, raw) {
 }
 function cmdWorkstreamStatus(ctx, name, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdWorkstreamStatus');
-    const cwd = ctx.projectRoot;
     if (!name)
         error('workstream name required. Usage: workstream status <name>');
     try {
@@ -240,7 +293,7 @@ function cmdWorkstreamStatus(ctx, name, raw) {
     catch {
         error(workstream_name_policy_cjs_1.INVALID_ACTIVE_WORKSTREAM_NAME_MESSAGE);
     }
-    const wsDir = node_path_1.default.join(planningRoot(cwd), 'workstreams', name);
+    const wsDir = node_path_1.default.join(planningRoot(ctx), 'workstreams', name);
     if (!node_fs_1.default.existsSync(wsDir)) {
         output({ found: false, workstream: name }, raw, undefined);
         return;
@@ -275,16 +328,16 @@ function cmdWorkstreamComplete(ctx, name, options, raw) {
     catch {
         error(workstream_name_policy_cjs_1.INVALID_ACTIVE_WORKSTREAM_NAME_MESSAGE);
     }
-    const root = planningRoot(cwd);
+    const root = planningRoot(ctx);
     const wsRoot = node_path_1.default.join(root, 'workstreams');
     const wsDir = node_path_1.default.join(wsRoot, name);
     if (!node_fs_1.default.existsSync(wsDir)) {
         output({ completed: false, error: 'not_found', workstream: name }, raw, undefined);
         return;
     }
-    const active = getActiveWorkstream(cwd);
+    const active = getActiveWorkstream(ctx);
     if (active === name)
-        setActiveWorkstream(cwd, null);
+        setActiveWorkstream(ctx, null);
     const archiveDir = node_path_1.default.join(root, 'milestones');
     const today = clock_cjs_1.realClock.localToday();
     let archivePath = node_path_1.default.join(archiveDir, `ws-${name}-${today}`);
@@ -294,33 +347,61 @@ function cmdWorkstreamComplete(ctx, name, options, raw) {
     }
     (0, shell_command_projection_cjs_1.platformEnsureDir)(archivePath);
     const filesMoved = [];
+    const notReturned = [];
+    let failure = null;
     try {
-        const entries = node_fs_1.default.readdirSync(wsDir, { withFileTypes: true });
-        for (const entry of entries) {
-            (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(wsDir, entry.name), node_path_1.default.join(archivePath, entry.name));
-            filesMoved.push(entry.name);
-        }
-    }
-    catch (err) {
-        for (const fname of filesMoved) {
+        withBothStateLocks(wsDir, archivePath, () => {
             try {
-                (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(archivePath, fname), node_path_1.default.join(wsDir, fname));
+                // Listed after the locks are taken: the one lock file in wsDir is this process's own
+                // (#5120), and it is removed when the locks are released.
+                for (const entry of node_fs_1.default.readdirSync(wsDir, { withFileTypes: true })) {
+                    if (entry.name === 'STATE.md.lock')
+                        continue;
+                    try {
+                        (0, shell_command_projection_cjs_1.retryRenameSync)(node_path_1.default.join(wsDir, entry.name), node_path_1.default.join(archivePath, entry.name));
+                    }
+                    catch (err) {
+                        // A lock another process's steal renamed aside can be removed by that process first.
+                        if (entry.name.startsWith('STATE.md.lock.') && err.code === 'ENOENT')
+                            continue;
+                        throw err;
+                    }
+                    filesMoved.push(entry.name);
+                }
             }
-            catch { /* ignore */ }
-        }
+            catch (err) {
+                failure = err;
+                for (const fname of [...filesMoved].reverse()) {
+                    returnEntry(node_path_1.default.join(archivePath, fname), node_path_1.default.join(wsDir, fname), fname, notReturned);
+                }
+            }
+        });
+    }
+    catch (lockErr) {
+        failure = failure ?? lockErr;
+    }
+    if (failure !== null) {
         try {
-            node_fs_1.default.rmSync(archivePath, { recursive: true });
+            node_fs_1.default.rmdirSync(archivePath);
         }
-        catch { /* ignore */ }
-        if (active === name)
-            setActiveWorkstream(cwd, name);
-        output({ completed: false, error: 'archive_failed', message: err.message, workstream: name }, raw, undefined);
+        catch { /* not empty, or already gone */ }
+        // #7975: a pointer that cannot be written is reported beside the failed archive.
+        const pointerProblem = active === name ? sessionPointerProblem(ctx) : null;
+        if (active === name && pointerProblem === null)
+            setActiveWorkstream(ctx, name);
+        const err = moveFailure(failure, notReturned, toPosixPath(node_path_1.default.relative(cwd, archivePath)), node_fs_1.default.existsSync(archivePath) ? [toPosixPath(node_path_1.default.relative(cwd, archivePath))] : []);
+        output({
+            completed: false, error: 'archive_failed', message: err.message, workstream: name,
+            ...(pointerProblem === null ? {} : { pointer_error: pointerProblem }),
+        }, raw, undefined);
         return;
     }
     try {
         node_fs_1.default.rmdirSync(wsDir);
     }
     catch { /* ignore */ }
+    // #5120: a workstream directory still there after the move is named. It is still counted below.
+    const dirLeft = node_fs_1.default.existsSync(wsDir) ? toPosixPath(node_path_1.default.relative(cwd, wsDir)) : null;
     let remainingWs = 0;
     try {
         remainingWs = node_fs_1.default.readdirSync(wsRoot, { withFileTypes: true }).filter(e => e.isDirectory()).length;
@@ -334,18 +415,20 @@ function cmdWorkstreamComplete(ctx, name, options, raw) {
         archived_to: toPosixPath(node_path_1.default.relative(cwd, archivePath)),
         remaining_workstreams: remainingWs,
         reverted_to_flat: remainingWs === 0,
+        ...(dirLeft !== null ? { workstream_dir_left: dirLeft } : {}),
     }, raw, undefined);
 }
 // ─── Active Workstream Commands ───────────────────────────────────────────────
 function cmdWorkstreamSet(ctx, name, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdWorkstreamSet');
-    const cwd = ctx.projectRoot;
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #6090: --clear stands in the name slot; the registry declares it
     if (!name || name === '--clear') {
+        // eslint-disable-next-line local/named-args-spec-from-registry -- #6090: --clear stands in the name slot; the registry declares it
         if (name !== '--clear') {
             error('Workstream name required. Usage: workstream set <name> (or workstream set --clear to unset)');
         }
-        const previous = getActiveWorkstream(cwd);
-        setActiveWorkstream(cwd, null);
+        const previous = getActiveWorkstream(ctx);
+        setActiveWorkstream(ctx, null);
         output({ active: null, cleared: true, previous: previous || null }, raw, undefined);
         return;
     }
@@ -356,19 +439,18 @@ function cmdWorkstreamSet(ctx, name, raw) {
         output({ active: null, error: 'invalid_name', message }, raw, undefined);
         return;
     }
-    const wsDir = node_path_1.default.join(planningRoot(cwd), 'workstreams', name);
+    const wsDir = node_path_1.default.join(planningRoot(ctx), 'workstreams', name);
     if (!node_fs_1.default.existsSync(wsDir)) {
         output({ active: null, error: 'not_found', workstream: name }, raw, undefined);
         return;
     }
-    setActiveWorkstream(cwd, name);
+    setActiveWorkstream(ctx, name);
     output({ active: name, set: true }, raw, name);
 }
 function cmdWorkstreamGet(ctx, raw) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdWorkstreamGet');
-    const cwd = ctx.projectRoot;
-    const active = getActiveWorkstream(cwd);
-    const wsRoot = node_path_1.default.join(planningRoot(cwd), 'workstreams');
+    const active = getActiveWorkstream(ctx);
+    const wsRoot = node_path_1.default.join(planningRoot(ctx), 'workstreams');
     output({ active, mode: node_fs_1.default.existsSync(wsRoot) ? 'workstream' : 'flat' }, raw, active || 'none');
 }
 function cmdWorkstreamProgress(ctx, raw) {

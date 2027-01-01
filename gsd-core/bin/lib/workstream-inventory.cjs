@@ -18,6 +18,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 const project_context_cjs_1 = require("./project-context.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const coreUtilsMod = require("./core-utils.cjs");
@@ -37,7 +38,7 @@ const verificationMod = require("./verification.cjs");
 const { isPhaseComplete, isVerificationStatus, VERIFICATION_STATUS } = verificationMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-id.cjs is an export= CommonJS module
 const phaseIdMod = require("./phase-id.cjs");
-const { phaseKeyFromDir, phaseKeyFromProse, parentPhaseKey } = phaseIdMod;
+const { phaseKeyFromDir, phaseKeyFromProse, phaseKeyFromToken, customPhaseQuery, parentPhaseKey, isDeclaredPhaseKey } = phaseIdMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- roadmap-parser.cjs is an export= CommonJS module
 const roadmapParserMod = require("./roadmap-parser.cjs");
 const { getMilestonePhaseFilter, isMilestoneShippedInRoadmap } = roadmapParserMod;
@@ -121,7 +122,23 @@ function parseRoadmapProgressRows(content, directoryContext, convention) {
     });
     const rows = [];
     for (const row of tableRows) {
-        const key = phaseKeyFromProse(row['Phase'], directoryContext, convention);
+        // #6643: the Progress owner's cell grammar names the phase (so a row the writers cannot find, `3)` or `3—C`, is
+        // no phase here either) and `phaseKeyFromProse` keys that id. A cell that does not begin with a digit may still
+        // be a custom id (`AUTH. Name`), which only `phaseKeyFromProse` with the directory context can read.
+        const cellText = row['Phase'] ?? '';
+        // `leadingInteger`: `3-01. X`, `10-12: X`, `3-1 X` key as phase 3 / 10 / 3 under a convention without `-NN` ids, as before the grammar.
+        const parsed = (0, roadmap_progress_cjs_1.parseProgressPhaseCell)(cellText, { convention, leadingInteger: true });
+        // Under custom naming a declared id decides: the cell grammar's reading first, then `phaseKeyFromProse`'s own
+        // (`_2FA_ N`, `Phase-1. N`).
+        const declared = (k) => k !== null && isDeclaredPhaseKey(k, directoryContext);
+        const tokenKey = parsed === null ? null : phaseKeyFromToken(parsed.id, directoryContext);
+        const proseKey = phaseKeyFromProse(cellText, directoryContext, convention);
+        // A custom id is keyed as a token: `phaseKeyFromProse` drops `_` as emphasis (`2_FA` would key as `2FA`).
+        const key = declared(tokenKey) ? tokenKey : declared(proseKey) ? proseKey : parsed !== null
+            ? (directoryContext && customPhaseQuery(parsed.id, directoryContext)
+                ? phaseKeyFromToken(parsed.id, directoryContext)
+                : phaseKeyFromProse(parsed.id, directoryContext, convention))
+            : (/^[\W_]*(?:Phase[\W_]+)?\d/i.test(cellText) ? null : phaseKeyFromProse(cellText, directoryContext, convention));
         if (key === null)
             continue;
         const cell = (row['Milestone'] ?? '').trim();
@@ -330,8 +347,8 @@ function writeVerificationLedger(wsDir, ledger) {
     const finalPath = verificationLedgerPath(wsDir);
     const tmpPath = `${finalPath}.${process.pid}.tmp`;
     try {
-        node_fs_1.default.mkdirSync(wsDir, { recursive: true });
-        node_fs_1.default.writeFileSync(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf-8');
+        (0, shell_command_projection_cjs_1.platformEnsureDir)(wsDir);
+        (0, shell_command_projection_cjs_1.platformWriteInPlaceSync)(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf-8');
         renameVerificationLedgerWithRetry(tmpPath, finalPath);
     }
     catch {
@@ -446,7 +463,7 @@ function inspectWorkstream(ctx, name, options = {}) {
     // `phaseKeyFromProse`, both from the phase-id owner module) so the two sides
     // of the rollup cannot disagree.
     const currentVersion = readCurrentMilestoneVersion(p.state, p.roadmap);
-    const progressRows = parseRoadmapProgressRows(roadmap, directoryContext, resolvePhaseIdConvention(cwd, name));
+    const progressRows = parseRoadmapProgressRows(roadmap, directoryContext, resolvePhaseIdConvention(ctx, name));
     // Phase keys the ROADMAP attributes to the current milestone. A row whose
     // Milestone cell is blank or malformed is INCLUDED rather than dropped: a
     // phase we cannot attribute must still be visible to the rollup. Dropping it
@@ -717,7 +734,6 @@ function inspectWorkstream(ctx, name, options = {}) {
 }
 function listWorkstreamInventories(ctx) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'listWorkstreamInventories');
-    const cwd = ctx.projectRoot;
     const wsRoot = workstreamsRoot(ctx);
     if (!node_fs_1.default.existsSync(wsRoot)) {
         return {
@@ -728,7 +744,7 @@ function listWorkstreamInventories(ctx) {
             message: 'No workstreams — operating in flat mode',
         };
     }
-    const active = getActiveWorkstream(cwd);
+    const active = getActiveWorkstream(ctx);
     const entries = node_fs_1.default.readdirSync(wsRoot, { withFileTypes: true });
     const workstreams = [];
     for (const entry of entries) {
@@ -759,6 +775,7 @@ module.exports = {
     inspectWorkstream,
     isCompletedInventory: workstream_inventory_builder_cjs_1.isCompletedInventory,
     listWorkstreamInventories,
+    parseRoadmapProgressRows,
     readCurrentMilestoneVersion,
     sortWorkstreamInventories,
     workstreamsRoot,

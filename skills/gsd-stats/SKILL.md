@@ -1,6 +1,6 @@
 ---
 name: gsd-stats
-description: "Display project statistics — phases, plans, requirements, git metrics, and timeline"
+description: "Display project statistics, including phases, plans, requirements, git metrics, and timeline."
 allowed-tools:
   - Read
   - Bash
@@ -22,7 +22,7 @@ allowed-tools:
 </plugin_runtime>
 
 <objective>
-Display comprehensive project statistics including phase progress, plan execution metrics, requirements completion, git history stats, and project timeline.
+Display comprehensive project statistics, including phase progress, plan execution metrics, requirements completion, git history statistics, and the project timeline.
 </objective>
 
 <execution_context>
@@ -30,5 +30,5 @@ Display comprehensive project statistics including phase progress, plan executio
 </execution_context>
 
 <process>
-Execute end-to-end.
+Execute the workflow end-to-end.
 </process>

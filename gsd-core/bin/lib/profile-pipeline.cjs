@@ -21,13 +21,18 @@ const node_os_1 = __importDefault(require("node:os"));
 const node_readline_1 = __importDefault(require("node:readline"));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ioModule = require("./io.cjs");
-const { output, error, reapStaleTempFiles, ensureGsdTempDir, gsdTempDir } = ioModule;
+const { output, error, reapStaleTempFiles, ensureGsdTempDir } = ioModule;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cliExitModule = require("./cli-exit.cjs");
 const { ExitError } = cliExitModule;
 // ─── Session I/O Helpers ──────────────────────────────────────────────────────
+// Messages name this value, not a `~/...` literal: installers rewrite such literals per
+// runtime, but the folder searched is Claude Code's session history on every runtime.
+function defaultSessionsDir() {
+    return node_path_1.default.join(node_os_1.default.homedir(), '.claude', 'projects');
+}
 function getSessionsDir(overridePath) {
-    const dir = overridePath || node_path_1.default.join(node_os_1.default.homedir(), '.claude', 'projects');
+    const dir = overridePath || defaultSessionsDir();
     if (!node_fs_1.default.existsSync(dir))
         return null;
     return dir;
@@ -172,7 +177,7 @@ async function streamExtractMessages(filePath, filterFn, maxMessages = 300) {
 function cmdScanSessions(overridePath, options, raw) {
     const sessionsDir = getSessionsDir(overridePath);
     if (!sessionsDir) {
-        const searchedPath = overridePath || '~/.claude/projects';
+        const searchedPath = overridePath || defaultSessionsDir();
         error(`No Claude Code sessions found at ${searchedPath}.${overridePath ? '' : ' Is Claude Code installed?'}`);
     }
     process.stderr.write('Reading your session history (read-only, nothing is modified or sent anywhere)...\n');
@@ -259,7 +264,7 @@ function cmdScanSessions(overridePath, options, raw) {
 async function cmdExtractMessages(projectArg, options, raw, overridePath) {
     const sessionsDir = getSessionsDir(overridePath);
     if (!sessionsDir) {
-        const searchedPath = overridePath || '~/.claude/projects';
+        const searchedPath = overridePath || defaultSessionsDir();
         error(`No Claude Code sessions found at ${searchedPath}.${overridePath ? '' : ' Is Claude Code installed?'}`);
     }
     let projectDirs;
@@ -337,8 +342,7 @@ async function cmdExtractMessages(projectArg, options, raw, overridePath) {
         sessions = sessions.slice(0, options.limit);
     }
     reapStaleTempFiles('gsd-pipeline-', { dirsOnly: true });
-    ensureGsdTempDir();
-    const tmpDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(gsdTempDir(), 'gsd-pipeline-'));
+    const tmpDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(ensureGsdTempDir(), 'gsd-pipeline-'));
     const outputPath = node_path_1.default.join(tmpDir, 'extracted-messages.jsonl');
     let sessionsProcessed = 0;
     let sessionsSkipped = 0;
@@ -392,7 +396,7 @@ async function cmdExtractMessages(projectArg, options, raw, overridePath) {
 async function cmdProfileSample(overridePath, options, raw) {
     const sessionsDir = getSessionsDir(overridePath);
     if (!sessionsDir) {
-        const searchedPath = overridePath || '~/.claude/projects';
+        const searchedPath = overridePath || defaultSessionsDir();
         error(`No Claude Code sessions found at ${searchedPath}.${overridePath ? '' : ' Is Claude Code installed?'}`);
     }
     process.stderr.write('Reading your session history (read-only, nothing is modified or sent anywhere)...\n');
@@ -498,8 +502,7 @@ async function cmdProfileSample(overridePath, options, raw) {
         }
     }
     reapStaleTempFiles('gsd-profile-', { dirsOnly: true });
-    ensureGsdTempDir();
-    const tmpDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(gsdTempDir(), 'gsd-profile-'));
+    const tmpDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(ensureGsdTempDir(), 'gsd-profile-'));
     const outputPath = node_path_1.default.join(tmpDir, 'profile-sample.jsonl');
     for (const msg of allMessages) {
         node_fs_1.default.appendFileSync(outputPath, JSON.stringify(msg) + '\n');

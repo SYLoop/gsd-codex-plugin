@@ -20,6 +20,7 @@ const childProcess = require('child_process');
 const { HOOK_ON_CRASH, allow, crash } = require('./lib/hook-exit.js');
 const { readConfigFileBounded, projectConfigPath } = require('./lib/config-read.js');
 const { gitEnv } = require('./lib/git-probe.js');
+const { contextFileName, contextTempDir, writeContextFile } = require('./lib/private-temp.js');
 
 // This hook's build-seam outer catch (require.main guard just below) has
 // always exited 0 (fail open — the statusline renders on EVERY prompt, so a
@@ -69,8 +70,8 @@ const {
 const { resolveActiveWorkstream, peekActiveWorkstream } = require('../gsd-core/bin/lib/active-workstream-store.cjs');
 // #6935: the store takes the ProjectContext; the hook walks up from the session's directory itself, so each directory
 // it probes is handed over as exactly that root (no ancestor walk, no main-checkout fallback).
-const { contextForRoot } = require('../gsd-core/bin/lib/project-context.cjs');
-const { listAvailableWorkstreams, planningPaths } = require('../gsd-core/bin/lib/planning-workspace.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
+const { listAvailableWorkstreamsFrom, planningPathsFrom } = require('../gsd-core/bin/lib/planning-workspace.cjs');
 
 // --- Per-session pause marker (#6797, ADR-4962 Decisions 1, 2, 4, 7) --------------------------------
 // "This session is paused" means a handoff file that belongs to it exists under .planning/. The handoff
@@ -705,17 +706,17 @@ function readGsdState(dir, opts = {}) {
       return flatState;
     }
 
-    if (listAvailableWorkstreams(current).length > 0) {
+    if (listAvailableWorkstreamsFrom(current).length > 0) {
       let resolvedWs = null;
       try {
-        resolvedWs = resolveActiveWorkstream(contextForRoot(current), [], process.env, { getStored: peekActiveWorkstream }).ws;
+        resolvedWs = resolveActiveWorkstream(resolveProjectContext(current, { explicit: current }), [], process.env, { getStored: peekActiveWorkstream }).ws;
       } catch (e) {
         resolvedWs = null;
       }
 
       if (!resolvedWs) return { noActiveWorkstream: true };
 
-      const wsState = readStateFileOrNull(planningPaths(current, resolvedWs).state);
+      const wsState = readStateFileOrNull(planningPathsFrom(current, resolvedWs).state);
       if (wsState !== null && stateFreshness && wsState.stateHead) {
         wsState.freshness = deriveStateFreshness(current, wsState.stateHead);
       }
@@ -818,8 +819,9 @@ function parseStateMd(content) {
     if (bodyStatus) {
       const raw = bodyStatus[1].trim().toLowerCase();
       if (raw.includes('ready to plan') || raw.includes('planning')) state.status = 'planning';
-      else if (raw.includes('execut')) state.status = 'executing';
-      else if (raw.includes('complet') || raw.includes('archived')) state.status = 'complete';
+      else if (raw.includes('ready to execute')) state.status = 'planned';
+      else if (raw.includes('execut') || normalizeStateStatus(raw, null) === 'executing') state.status = 'executing';
+      else if (raw.includes('complet') || raw.includes('archived') || normalizeStateStatus(raw, null) === 'completed') state.status = 'complete';
     }
   }
 
@@ -980,7 +982,7 @@ function contextTokenSuffix(currentUsage) {
 /**
  * Collapse GSD's status value to a single keyword, built on the canonical
  * normalizer (#2162 approval condition): normalizeStateStatus() in
- * state-document.cjs owns the status vocabulary (discussing / planning /
+ * state-document.cjs owns the status vocabulary (discussing / planning / planned /
  * executing / verifying / completed / paused) so the two can't drift.
  * #4186: the normalizer recognizes the DECLARED vocabulary by anchored
  * whole-field match — vocabulary values (the state writer persists tokens)
@@ -992,7 +994,7 @@ function contextTokenSuffix(currentUsage) {
  * capped at 16 chars so a rogue STATE.md can't blow up the line.
  * Returns null for empty input.
  */
-const CANONICAL_STATUSES = ['discussing', 'planning', 'executing', 'verifying', 'completed', 'paused'];
+const CANONICAL_STATUSES = ['discussing', 'planning', 'planned', 'executing', 'verifying', 'completed', 'paused'];
 
 function shortGsdStatus(status) {
   if (!status) return null;
@@ -1389,7 +1391,9 @@ function runStatusline() {
       const sessionSafe = session && !/[/\\]|\.\./.test(session);
       if (sessionSafe) {
         try {
-          const bridgePath = path.join(os.tmpdir(), `claude-ctx-${session}.json`);
+          // #7975: the context folder is the temporary directory itself when
+          // only this user has access to it, else its private `gsd` folder.
+          const bridgePath = path.join(contextTempDir(), contextFileName(session));
           // The bridge is on the bar's scale: remaining_percentage counts down
           // to the auto-compact threshold, so the monitor's WARNING/CRITICAL
           // fire before compaction rather than after it (#4985). The token
@@ -1406,7 +1410,7 @@ function runStatusline() {
             }),
             timestamp: Math.floor(Date.now() / 1000)
           });
-          fs.writeFileSync(bridgePath, bridgeData);
+          writeContextFile(bridgePath, bridgeData);
         } catch (e) {
           // Silent fail -- bridge is best-effort, don't break statusline
         }

@@ -3,21 +3,21 @@
 One-command onboarding for an existing or unknown repo. This workflow is a thin
 renderer around `init onboard`; deterministic routing lives in the CLI projection.
 
-@{{GSD_PLUGIN_ROOT}}/gsd-core/references/gsd-run-resolver.md
-
 ## 1. Render the Onboarding Projection
 
 Parse `$ARGUMENTS`:
 - `--fast` passes `--fast` to `init onboard`. Fast mode accepts the fast map for lightweight onboarding only; `next_action` still decides whether complete map work is required before project setup.
 - `--text` forces text-mode choices for runtimes without `AskUserQuestion`.
 
-Run the standard `gsd_run` resolver from the reference above, then run the projection from the runtime root:
+Run the projection from the runtime root:
 
 ```bash
+_GSD_RUNTIME_ROOT="${_GSD_RUNTIME_ROOT:-${RUNTIME_DIR:-}}"
+[ -n "$_GSD_RUNTIME_ROOT" ] || _GSD_RUNTIME_ROOT=$(gsd_run query project-context --raw) || exit
 # If --fast was parsed from $ARGUMENTS:
-INIT=$(gsd_run --cwd "$_GSD_RUNTIME_ROOT" init onboard --fast --raw)
+INIT=$(gsd_run --cwd "$_GSD_RUNTIME_ROOT" init onboard --fast --raw) || exit
 # Otherwise:
-INIT=$(gsd_run --cwd "$_GSD_RUNTIME_ROOT" init onboard --raw)
+INIT=$(gsd_run --cwd "$_GSD_RUNTIME_ROOT" init onboard --raw) || exit
 if [[ "$INIT" == @file:* ]]; then INIT=$(cat "${INIT#@file:}"); fi
 ```
 
@@ -37,7 +37,7 @@ Parse JSON fields from `INIT`:
 
 Set:
 - `TEXT_MODE=true` if `--text` is present or `text_mode` is true. When `TEXT_MODE` is active, replace every `AskUserQuestion` call below with a plain-text numbered list and ask the user to type their choice number — required for non-Claude runtimes (OpenAI Codex, Antigravity, etc.) where `AskUserQuestion` is not available.
-- `ONBOARDING_ROOT={git_worktree_root || _GSD_RUNTIME_ROOT}`.
+- Set `ONBOARDING_ROOT` to `{git_worktree_root || _GSD_RUNTIME_ROOT}` in each block that reads it.
 
 If `has_git` and `in_nested_subdir` are true, warn that onboarding artifacts belong to the outer worktree at `git_worktree_root`. Do not run `git init`.
 

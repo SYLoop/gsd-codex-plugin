@@ -15,6 +15,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.computeUiPlanGate = computeUiPlanGate;
 exports.evaluateUiPlanGate = evaluateUiPlanGate;
 const gate_verdict_cjs_1 = require("./gate-verdict.cjs");
+const gate_args_cjs_1 = require("./gate-args.cjs");
 const gate_phase_context_cjs_1 = require("./gate-phase-context.cjs");
 const ui_safety_gate_cjs_1 = require("./ui-safety-gate.cjs");
 const ui_frontend_evidence_cjs_1 = require("./ui-frontend-evidence.cjs");
@@ -39,7 +40,6 @@ const project_context_cjs_1 = require("./project-context.cjs");
  */
 function computeUiPlanGate(ctx, phase) {
     (0, project_context_cjs_1.requireProjectContext)(ctx, 'computeUiPlanGate');
-    const projectDir = ctx.projectRoot;
     // (a) phase section text
     const { phaseSection, phaseLookupFailed, readError: roadmapReadError } = (0, gate_phase_context_cjs_1.lookupRoadmapPhase)(ctx, phase);
     // (b) frontend detection — reuse the existing helper; no reimplementation
@@ -48,7 +48,7 @@ function computeUiPlanGate(ctx, phase) {
     // (b') #3312 — static structural corroboration. Only probed when the sniffer matched. `unreadable`
     // (#5170) is a manifest or tree the probe could not look at: absence of evidence is then not
     // established, and the verdict says so (below) instead of reading it as "no frontend".
-    const frontendEvidence = frontend ? (0, ui_frontend_evidence_cjs_1.readStaticFrontendEvidence)(projectDir) : (0, gate_evidence_cjs_1.evidenceNone)();
+    const frontendEvidence = frontend ? (0, ui_frontend_evidence_cjs_1.readStaticFrontendEvidence)(ctx) : (0, gate_evidence_cjs_1.evidenceNone)();
     const hasFrontendEvidence = frontendEvidence.kind === 'found';
     // (c) phase directory and *-UI-SPEC.md. `none` is "no spec"; `unreadable` is "could not look"
     // (#5170) and is carried to the verdict, never read as "no spec".
@@ -78,7 +78,10 @@ function computeUiPlanGate(ctx, phase) {
 function evaluateUiPlanGate(input) {
     (0, project_context_cjs_1.requireProjectContext)(input.ctx, 'evaluateUiPlanGate');
     const ctx = input.ctx;
-    const phase = input.args[0] || '';
+    const read = (0, gate_args_cjs_1.readGateArgs)('ui-plan-gate', input.args);
+    if ('failure' in read)
+        return read;
+    const phase = read.words[0] ?? '';
     if (!phase) {
         return (0, gate_verdict_cjs_1.gateUsageFailure)(gate_verdict_cjs_1.GATE_FAILURE_CODE.SDK_MISSING_ARG, 'ui-plan-gate requires a phase argument: check ui-plan-gate <phase>');
     }

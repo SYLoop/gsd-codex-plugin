@@ -64,9 +64,14 @@ the roster, the flag set, or lane uniqueness — which is why an instance headin
 
 Since Phase 5b (#2799) `invoke_reviewers` iterates declared lanes rather than hand-authored per-CLI
 blocks, so an instance is invoked through the same single seam as its base lane, with two
-substitutions:
+substitutions. Set `INSTANCE_CLI`, `INSTANCE_NAME` and `INSTANCE_MODEL` from the instance spec, each single-quoted with every `'` written `'\''`:
+
+From the caller: `RUN_DIR`, `REPO_ROOT`. Both are paths, single-quoted the same way.
+
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
 
 ```bash
+: "${GSD_WS?}"
 # $INSTANCE_NAME is the reviewer identity (e.g. opencode-deepseek); $INSTANCE_MODEL / $INSTANCE_AGENT
 # come from the instance spec. --run-dir is the run-scoped mktemp directory created once in
 # gather_context (#2358) — the same directory every lane uses.
@@ -77,7 +82,7 @@ gsd_run query review-lane invoke \
   --slug "$INSTANCE_CLI" \
   --run-dir "$RUN_DIR" --repo-root "$REPO_ROOT" \
   --model "$INSTANCE_MODEL" ${INSTANCE_AGENT:+--agent} ${INSTANCE_AGENT:+"$INSTANCE_AGENT"} \
-  --as "$INSTANCE_NAME"
+  --as "$INSTANCE_NAME" ${GSD_WS:+--ws=${GSD_WS##* }}
 ```
 
 `--as` is what makes the run write `{run_dir}/gsd-review-${INSTANCE_NAME}.md` instead of the lane's
@@ -122,7 +127,10 @@ Under that gate, a HIGH raised by exactly one instance is treated by what the cl
   same concern;
 - a **judgment-class** claim (a design or correctness property) counts unless that instance's own
   section opens with an evidence-quality discount marker — `[reviewed-without-source-citations]`
-  (#3194) or `[reviewed-without-repo-access]` (#2176).
+  (#3194), `[reviewed-without-repo-access]` (#2176) or `[incomplete-read]` (#5491); markers stack,
+  and any of the leading ones discounts. A trailing `[unresolved-citations]` note (#4811) is not
+  one of them: it flags line numbers that do not resolve against the named file, and the verdict
+  keeps full weight.
 
 Judgment-class findings are deliberately exempt from the corroboration requirement: instances catch
 materially different classes of issue, so demanding two of them independently raise the same

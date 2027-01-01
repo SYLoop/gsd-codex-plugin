@@ -14,7 +14,8 @@ const node_path_1 = __importDefault(require("node:path"));
 const clock_cjs_1 = require("./clock.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ioMod = require("./io.cjs");
-const { output, error } = ioMod;
+const { output, error, ERROR_REASON } = ioMod;
+const security_cjs_1 = require("./security.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const coreUtilsMod = require("./core-utils.cjs");
 const { toPosixPath, generateSlugInternal } = coreUtilsMod;
@@ -33,7 +34,9 @@ const frontmatter = require("./frontmatter.cjs");
 const project_context_cjs_1 = require("./project-context.cjs");
 const { reconstructFrontmatter } = frontmatter;
 // ─── cmdTemplateSelect ────────────────────────────────────────────────────────
-function cmdTemplateSelect(cwd, planPath, raw) {
+function cmdTemplateSelect(ctx, planPath, raw) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdTemplateSelect');
+    const cwd = ctx.projectRoot;
     if (!planPath) {
         error('plan-path required');
     }
@@ -74,15 +77,24 @@ function cmdTemplateSelect(cwd, planPath, raw) {
     }
 }
 // ─── cmdTemplateFill ──────────────────────────────────────────────────────────
-function cmdTemplateFill(cwd, templateType, options, raw) {
-    const rootCtx = (0, project_context_cjs_1.contextForRoot)(cwd);
+function cmdTemplateFill(ctx, templateType, options, raw) {
+    (0, project_context_cjs_1.requireProjectContext)(ctx, 'cmdTemplateFill');
+    const cwd = ctx.projectRoot;
     if (!templateType) {
         error('template type required: summary, plan, or verification');
     }
     if (!options.phase) {
         error('--phase required');
     }
-    const phaseInfo = findPhaseInternal(rootCtx, options.phase, undefined, phaseDirectoryOptions(rootCtx));
+    // An absent or empty --plan is the default plan 01.
+    if (options.plan) {
+        const planCheck = (0, security_cjs_1.validatePlanNumber)(options.plan);
+        if (!planCheck.valid) {
+            error(planCheck.error, ERROR_REASON.USAGE);
+            return;
+        }
+    }
+    const phaseInfo = findPhaseInternal(ctx, options.phase, undefined, phaseDirectoryOptions(ctx));
     if (!phaseInfo || !phaseInfo.found) {
         output({ error: 'Phase not found', phase: options.phase }, raw, undefined);
         return;
@@ -92,7 +104,8 @@ function cmdTemplateFill(cwd, templateType, options, raw) {
     const phaseName = options.name || phaseInfo.phase_name || 'Unnamed';
     const phaseSlug = phaseInfo.phase_slug || generateSlugInternal(phaseName);
     const phaseId = `${padded}-${phaseSlug}`;
-    const planNum = (options.plan || '01').padStart(2, '0');
+    // Only the first group of digits is padded: `3-hardening` is `03-hardening`, `1.1` is `01.1`.
+    const planNum = (options.plan || '01').replace(/^\d+/, (digits) => digits.padStart(2, '0'));
     const fields = options.fields || {};
     let frontmatterObj;
     let body;
@@ -158,7 +171,7 @@ function cmdTemplateFill(cwd, templateType, options, raw) {
                 must_haves: { truths: [], artifacts: [], key_links: [] },
                 ...fields,
             };
-            const planBase = planningDir(cwd);
+            const planBase = planningDir(ctx);
             const projectRef = toPosixPath(node_path_1.default.relative(cwd, node_path_1.default.join(planBase, 'PROJECT.md')));
             const roadmapRef = toPosixPath(node_path_1.default.relative(cwd, node_path_1.default.join(planBase, 'ROADMAP.md')));
             const stateRef = toPosixPath(node_path_1.default.relative(cwd, node_path_1.default.join(planBase, 'STATE.md')));

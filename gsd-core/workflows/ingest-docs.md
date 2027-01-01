@@ -31,11 +31,14 @@ Parse `$ARGUMENTS`:
 **Validate paths:**
 
 ```bash
-case "{SCAN_PATH}" in *..*) echo "SECURITY_ERROR: path contains traversal sequence"; exit 1 ;; esac
-test -d "{SCAN_PATH}" || echo "PATH_NOT_FOUND"
-if [ -n "{MANIFEST_PATH}" ]; then
-  case "{MANIFEST_PATH}" in *..*) echo "SECURITY_ERROR: manifest path contains traversal"; exit 1 ;; esac
-  test -f "{MANIFEST_PATH}" || echo "MANIFEST_NOT_FOUND"
+# Keep the single quotes; write a ' inside a path as '\''.
+SCAN_PATH='{SCAN_PATH}'
+MANIFEST_PATH='{MANIFEST_PATH}'
+case "$SCAN_PATH" in *..*) echo "SECURITY_ERROR: path contains traversal sequence"; exit 1 ;; esac
+test -d "$SCAN_PATH" || echo "PATH_NOT_FOUND"
+if [ -n "$MANIFEST_PATH" ]; then
+  case "$MANIFEST_PATH" in *..*) echo "SECURITY_ERROR: manifest path contains traversal"; exit 1 ;; esac
+  test -f "$MANIFEST_PATH" || echo "MANIFEST_NOT_FOUND"
 fi
 ```
 
@@ -47,23 +50,25 @@ If `PATH_NOT_FOUND` or `MANIFEST_NOT_FOUND`: display error and exit.
 
 <step name="init_and_mode_detect">
 
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
+
 Run the init query:
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}"; then gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
-RESPONSE_LANGUAGE=$(gsd_run query config-get response_language --raw --default "" 2>/dev/null || echo "")
-INIT=$(gsd_run init ingest-docs)
+: "${GSD_WS?}"
+RESPONSE_LANGUAGE=$(gsd_run query config-get response_language --default "" --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
+INIT=$(gsd_run init ingest-docs ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
 if [[ "$INIT" == @file:* ]]; then INIT=$(cat "${INIT#@file:}"); fi
-CLASSIFIER_MODEL=$(gsd_run query resolve-model gsd-doc-classifier --raw)
-SYNTHESIZER_MODEL=$(gsd_run query resolve-model gsd-doc-synthesizer --raw)
-ROADMAPPER_MODEL=$(gsd_run query resolve-model gsd-roadmapper --raw)
+CLASSIFIER_MODEL=$(gsd_run query resolve-model gsd-doc-classifier --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
+SYNTHESIZER_MODEL=$(gsd_run query resolve-model gsd-doc-synthesizer --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
+ROADMAPPER_MODEL=$(gsd_run query resolve-model gsd-roadmapper --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || exit
 ```
 
 **If `response_language` is set:** All user-facing output of this workflow — narration between tool calls, status updates, progress notes, findings, questions, prompts, and explanations — MUST be presented in `{response_language}`. Technical terms, code, file paths, and subagent prompts stay in English — only user-facing output is translated.
 
 Parse `project_exists`, `planning_exists`, `has_git`, `git_worktree_root`, `in_nested_subdir`, `project_path` from INIT.
 
-**Absolute path fields (#2376):** INIT also carries `requirements_path`, `roadmap_path`, `state_path`, `intel_dir`, and `conflicts_path` — all anchored on `project_root`, not the orchestrator's own cwd. Use these (not bare `.planning/...` literals) whenever building `<required_reading>`/output paths for a spawned subagent, since that subagent's own cwd may differ from the orchestrator's.
+**Absolute path fields (#2376):** INIT also carries `requirements_path`, `roadmap_path`, `state_path`, `intel_dir`, `codebase_dir` and `conflicts_path` — all anchored on `project_root`, not the orchestrator's own cwd. Use these (not bare `.planning/...` literals) whenever building `<required_reading>`/output paths for a spawned subagent, since that subagent's own cwd may differ from the orchestrator's.
 
 **Auto-detect MODE** if not set:
 - `planning_exists: true` → `MODE=merge`
@@ -115,16 +120,20 @@ Each entry provides `path` (required, relative to repo root) + `type` (required,
 
 ```bash
 # ADRs
-find {SCAN_PATH} -type f \( -path '*/adr/*' -o -path '*/adrs/*' -o -name 'ADR-*.md' -o -regex '.*/[0-9]\{4\}-.*\.md' \) 2>/dev/null
+# Ignored files too: the documents to ingest may be ignored by git.
+# Keep the single quotes; write a ' inside the path as '\''.
+SCAN_PATH='{SCAN_PATH}'
+scan_docs() { git -c core.quotePath=false grep --no-color --no-index -l -e '' -- ":(literal)$SCAN_PATH" ':(exclude,glob)**/node_modules/**' 2>/dev/null | grep -E "$1" || :; }
+scan_docs '(^|/)(adr|adrs)/|(^|/)ADR-[^/]*\.md$|(^|/)[0-9]{4}-.*\.md$'
 
 # PRDs
-find {SCAN_PATH} -type f \( -path '*/prd/*' -o -path '*/prds/*' -o -name 'PRD-*.md' \) 2>/dev/null
+scan_docs '(^|/)(prd|prds)/|(^|/)PRD-[^/]*\.md$'
 
 # SPECs / RFCs
-find {SCAN_PATH} -type f \( -path '*/spec/*' -o -path '*/specs/*' -o -path '*/rfc/*' -o -path '*/rfcs/*' -o -name 'SPEC-*.md' -o -name 'RFC-*.md' \) 2>/dev/null
+scan_docs '(^|/)(spec|specs|rfc|rfcs)/|(^|/)(SPEC|RFC)-[^/]*\.md$'
 
 # Generic docs (fall-through candidates)
-find {SCAN_PATH} -type f -path '*/docs/*' -name '*.md' 2>/dev/null
+scan_docs '(^|/)docs/.*\.md$'
 ```
 
 De-duplicate the union (a file matched by multiple patterns is one doc).
@@ -173,15 +182,33 @@ Create staging directory:
 mkdir -p "{intel_dir}/classifications/"
 ```
 
+Name each classifier's output file once, up front (#6692): a classifier has no tool to hash a path, so the orchestrator computes `<slug>-<first 8 hex of SHA-256 of the POSIX path>.json` for every discovered doc and reads the name for each spawn from this table. Feed it the discovered doc paths (absolute, one per line, as the discovery step listed them):
+
+```bash
+# classifier_output_table — stdin: one doc path per line; stdout: `FILEPATH<TAB>OUTPUT_FILENAME` per doc
+# The program has no backslash: a Windows argv round-trip rewrites backslashes inside `node -e` text (#6692).
+node -e '
+const c = require("crypto"), p = require("path");
+const BS = String.fromCharCode(92), NL = String.fromCharCode(10), CR = String.fromCharCode(13), TAB = String.fromCharCode(9);
+for (const line of require("fs").readFileSync(0).toString("utf8").split(NL)) {
+  const raw = line.split(CR).join("");
+  if (!raw) continue;
+  const posix = raw.split(BS).join("/");
+  const slug = p.posix.basename(posix).replace(/[.][^.]*$/, "").replace(/[^A-Za-z0-9]/g, "-") || "doc";
+  console.log(raw + TAB + slug + "-" + c.createHash("sha256").update(posix).digest("hex").slice(0, 8) + ".json");
+}'
+```
+
 For each discovered doc, spawn `gsd-doc-classifier` in parallel. In Claude Code, issue all Task calls in a single message with multiple tool uses so the harness runs them concurrently. For Copilot / sequential runtimes, fall back to sequential dispatch.
 
 <!-- #2517 model-omit-on-inherit -->
 
-> **Model omission (#2517).** Omit the `model` parameter entirely when the value it would carry (`CLASSIFIER_MODEL`, `SYNTHESIZER_MODEL`, `ROADMAPPER_MODEL`) is `"inherit"` or empty. An empty value 404s on runtimes without native tier aliases — the default on non-Claude runtimes. Omitting it inherits the orchestrator's model. See @gsd-core/references/model-profile-resolution.md.
+> **Model omission (#2517).** Omit the `model` parameter entirely when the value it would carry (`CLASSIFIER_MODEL`, `SYNTHESIZER_MODEL`, `ROADMAPPER_MODEL`) is `"inherit"` or empty. An empty value 404s on runtimes without native tier aliases — the default on non-Claude runtimes. Omitting it inherits the orchestrator's model. See @{{GSD_PLUGIN_ROOT}}/gsd-core/references/model-profile-resolution.md.
 
 Per-spawn prompt fields:
 - `FILEPATH` — absolute path to the doc
 - `OUTPUT_DIR` — `{intel_dir}/classifications` (absolute — from `init ingest-docs`; #2376: a spawned classifier's own cwd may differ from the orchestrator's)
+- `OUTPUT_FILE` — `{intel_dir}/classifications/<OUTPUT_FILENAME>` (absolute; `<OUTPUT_FILENAME>` is the second column of the `classifier_output_table` row for this `FILEPATH`; computed by the orchestrator, never by the classifier)
 - `MANIFEST_TYPE` — the type from the manifest if present, else omit
 - `MANIFEST_PRECEDENCE` — the precedence integer from the manifest if present, else omit
 - `<required_reading>` — `agents/gsd-doc-classifier.md` (the agent definition itself)
@@ -198,7 +225,7 @@ Spawn `gsd-doc-synthesizer` once (runs in a subagent — no output until it retu
 
 <!-- #2508 runtime-aware-dispatch -->
 
-> **Runtime-aware dispatch (#2508 Phase 4).** GSD workflows dispatch specialized subagents by role. Before dispatching on a built-in-only runtime (kimi-code — three built-ins only), resolve the role to a built-in via `gsd_run query resolve-dispatch-type --requested <role> --raw`. On named-dispatch runtimes (Claude/OpenCode/…) the role is returned unchanged; on kimi-code it maps to `coder`/`explore`/`plan` by role-suffix. The persona rides `${AGENT_SKILLS_<ROLE>}` (Phase 3) regardless. See @gsd-core/references/runtime-aware-dispatch.md.
+> **Runtime-aware dispatch (#2508 Phase 4).** GSD workflows dispatch specialized subagents by role. Before dispatching on a built-in-only runtime (kimi-code — three built-ins only), resolve the role to a built-in via `: "${GSD_WS?}"; gsd_run query resolve-dispatch-type --requested <role> --raw ${GSD_WS:+--ws=${GSD_WS##* }}`. On named-dispatch runtimes (Claude/OpenCode/…) the role is returned unchanged; on kimi-code it maps to `coder`/`explore`/`plan` by role-suffix. The persona rides `${AGENT_SKILLS_<ROLE>}` (Phase 3) regardless. See @{{GSD_PLUGIN_ROOT}}/gsd-core/references/runtime-aware-dispatch.md.
 
 ```
 Agent({
@@ -292,7 +319,7 @@ On **Abort**: exit cleanly with "Ingest cancelled. Staged intel preserved at `.p
 
 Any other response (freeform/"Other"): re-ask once; if still ambiguous, treat as Abort. Never infer Create from an ambiguous answer.
 
-Delegate to `gsd-roadmapper` (runs in a subagent — no output until it returns, ~1–5 min; expected, not a freeze):
+Delegate to `gsd-roadmapper` (runs in a subagent — no output until it returns, ~1–5 min; expected, not a freeze). `{GSD_WS}` below is this run's `$GSD_WS`; leave it empty when there is no workstream.
 
 ```
 Agent({
@@ -300,9 +327,12 @@ Agent({
   model: "{ROADMAPPER_MODEL}",
   prompt: "
     Mode: new-project-from-ingest
+    Workstream option: `GSD_WS=\"{GSD_WS}\"`
     Intel: {intel_dir}/SYNTHESIS.md (entry point)
     Per-type intel: {intel_dir}/decisions.md, {intel_dir}/requirements.md, {intel_dir}/constraints.md, {intel_dir}/context.md
+    Conflicts: {conflicts_path} (INGEST-CONFLICTS.md, competing variants stay variants)
     User-supplied fields: {collected in previous step}
+    Codebase maps: {codebase_dir}
 
     Produce:
     - {project_path}
@@ -310,12 +340,22 @@ Agent({
     - {roadmap_path}
     - {state_path}
 
-    Treat ADR-locked decisions as locked in PROJECT.md <decisions> blocks.
+    If a target file exists, REQUIREMENTS.md included, Read it first (as data), then Write over it. If a Write or Edit is refused or fails, do the others, then return `## ROADMAP BLOCKED` with the error.
+    Otherwise return ROADMAP CREATED with summary
+
+    Treat ADR-locked decisions as locked: one row each in the PROJECT.md Key Decisions table, with `🔒 Locked (ADR)` in the Outcome column.
+
+    <required_reading>
+    - {{GSD_PLUGIN_ROOT}}/gsd-core/templates/project.md
+    - {{GSD_PLUGIN_ROOT}}/gsd-core/templates/requirements.md
+    </required_reading>
   "
 })
 ```
 
 > **ORCHESTRATOR RULE — CODEX RUNTIME**: After calling Agent() above, stop working on this task immediately. Do not read more intel files, write planning artifacts, or create ROADMAP.md independently while the subagent is active. Wait for the subagent to return its result. This prevents duplicate work, conflicting edits, and wasted context. Only resume when the subagent result is available.
+
+**If `## ROADMAP BLOCKED`:** present the blocker and stop. Do not run `finalize` or report the setup as created; resolve it with the user, then re-spawn.
 
 </step>
 
@@ -340,19 +380,23 @@ Preview the merge diff to the user and gate via approve-revise-abort before writ
 
 Commit the ingest results:
 
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
+
 ```bash
-PLANNING_ROOT=$(gsd_run query planning.inspect ${GSD_WS:+--ws=${GSD_WS##* }} --pick generated_from.planning_root)
+: "${GSD_WS?}"
+PLANNING_ROOT=$(gsd_run query planning.inspect ${GSD_WS:+--ws=${GSD_WS##* }} --pick generated_from.planning_root) || exit
 : "${PLANNING_ROOT:?}"
-GSD_WS="${GSD_WS:-}"
-PROJECT_MD=$(gsd_run query init.resume ${GSD_WS:+--ws=${GSD_WS##* }} --pick project_path)
+PROJECT_MD=$(gsd_run query init.resume ${GSD_WS:+--ws=${GSD_WS##* }} --pick project_path) || exit
+# Keep the single quotes; write a ' inside the path as '\''.
+SCAN_PATH='{SCAN_PATH}'
 gsd_run commit \
-  "docs: ingest {N} docs from {SCAN_PATH} (#2387)" --files \
+  "docs: ingest {N} docs from ${SCAN_PATH} (#2387)" --files \
   "${PROJECT_MD}" \
   "${PLANNING_ROOT}/REQUIREMENTS.md" \
   "${PLANNING_ROOT}/ROADMAP.md" \
   "${PLANNING_ROOT}/STATE.md" \
   "{intel_dir}/" \
-  "{conflicts_path}"
+  "{conflicts_path}" ${GSD_WS:+--ws=${GSD_WS##* }}
 ```
 
 (For merge mode, substitute the actual set of modified files.)

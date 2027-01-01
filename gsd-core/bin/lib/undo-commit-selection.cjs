@@ -23,8 +23,7 @@
  *
  * This module closes all four by parsing each commit subject through the
  * SAME anchored conventional-commit grammar the changelog/PR-title gate uses
- * (`HEADER_RE`, reused verbatim from `scripts/release-notes/conventional-title.cjs`
- * — see the require() below), then comparing the extracted scope to the
+ * (`HEADER_RE` below), then comparing the extracted scope to the
  * caller-supplied target id by exact STRING EQUALITY. No regex is built from
  * user input at any point past `validatePhaseNumber` (src/security.cts),
  * which the CLI caller (`gsd-tools.cjs query select-revert-commits`) runs
@@ -44,24 +43,16 @@
  * `git revert`), each of which wraps a single ordinary commit subject, not
  * another wrapper.
  */
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.HEADER_RE = void 0;
 exports.selectCommitsByDeclaredScope = selectCommitsByDeclaredScope;
-const node_path_1 = __importDefault(require("node:path"));
-// Reuse the exact HEADER_RE the changelog classifier and PR-title CI gate
-// already depend on (#1549) — never fork a second copy of this grammar. A
-// bare `require()` (not a TS `import ... = require(...)`) is used
-// deliberately: `scripts/` sits outside this build's `rootDir` ("src", see
-// tsconfig.build.json) and carries no `.d.ts`, so a type-checked import-equals
-// would fail module resolution (TS7016) under `strict`/`noImplicitAny`. A
-// plain `require()` resolves through Node's ambient `NodeRequire` type
-// (`(id: string) => any`) instead, sidestepping that check entirely — the
-// cast below is the only place the resulting shape is asserted.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const conventionalTitle = require(node_path_1.default.resolve(__dirname, '..', '..', '..', 'scripts', 'release-notes', 'conventional-title.cjs'));
-const { HEADER_RE } = conventionalTitle;
+/**
+ * The conventional-commit header rule of the changelog classifier and the
+ * PR-title CI gate (#1549). `scripts/release-notes/conventional-title.cjs` has
+ * its own copy, because the PR-title workflow runs it with no build. The parity
+ * test in `tests/undo-commit-selection.test.cjs` compares the two.
+ */
+exports.HEADER_RE = /^([a-z]+)(\([^)]*\))?(!)?:/i;
 // ─── Subject unwrapping (Known limit: exactly ONE level) ──────────────────
 const FIXUP_PREFIX = 'fixup! ';
 const SQUASH_PREFIX = 'squash! ';
@@ -92,7 +83,7 @@ function unwrapSubject(subject) {
  */
 function parseDeclaredScope(subject) {
     const unwrapped = unwrapSubject(subject);
-    const m = HEADER_RE.exec(unwrapped);
+    const m = exports.HEADER_RE.exec(unwrapped);
     if (!m)
         return null;
     const scopeWithParens = m[2]; // e.g. "(03-01)" — includes parens, or undefined

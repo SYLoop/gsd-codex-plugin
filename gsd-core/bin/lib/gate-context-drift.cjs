@@ -26,6 +26,7 @@ exports.evaluateContextDriftGate = evaluateContextDriftGate;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const gate_verdict_cjs_1 = require("./gate-verdict.cjs");
+const gate_args_cjs_1 = require("./gate-args.cjs");
 const gate_evidence_cjs_1 = require("./gate-evidence.cjs");
 const gate_config_cjs_1 = require("./gate-config.cjs");
 const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
@@ -70,8 +71,7 @@ function contextDriftPayload(build, reason, message = '') {
     return build(false, { block: false, skipped: true, reason, stale_artifacts: [], message });
 }
 function runContextDriftGate(ctx, phaseArg) {
-    const cwd = ctx.projectRoot;
-    const pDir = planningDir(cwd);
+    const pDir = planningDir(ctx);
     const phasesDir = node_path_1.default.join(pDir, 'phases');
     // `none`: a documented "nothing to compare" (no CONTEXT.md, no upstream artifact).
     const skip = (reason, message = '') => contextDriftPayload((block, payload) => (0, gate_verdict_cjs_1.gateVerdict)('skip', block, payload), reason, message);
@@ -135,7 +135,10 @@ function runContextDriftGate(ctx, phaseArg) {
 function evaluateContextDriftGate(input) {
     (0, project_context_cjs_1.requireProjectContext)(input.ctx, 'evaluateContextDriftGate');
     const ctx = input.ctx;
-    const phaseArg = input.args[0] || '';
+    const read = (0, gate_args_cjs_1.readGateArgs)('verify-context-drift', input.args);
+    if ('failure' in read)
+        return read;
+    const phaseArg = read.words[0] ?? '';
     if (!phaseArg) {
         // UNKNOWN: the pre-move `error('Usage…')` named no reason, and the reason is observable (#5219).
         return (0, gate_verdict_cjs_1.gateUsageFailure)(gate_verdict_cjs_1.GATE_FAILURE_CODE.UNKNOWN, 'Usage: verify context-drift <phase>');

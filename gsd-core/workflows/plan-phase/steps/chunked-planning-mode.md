@@ -1,13 +1,15 @@
 ## 8.5. Chunked Planning Mode
 
+From the caller: `PHASE_DIR`, `PADDED_PHASE`. Write these values into each block that reads them.
+
 **Skip if `CHUNKED_MODE` is `false`.**
 
 Chunked mode splits the single planner run into a short outline run + N short per-plan
 runs (~3–5 min each), committing each plan individually for crash resilience. Rerunning
-`/gsd:plan-phase {N} --chunked` resumes from the last committed plan.
+`/gsd:plan-phase {N} --chunked ${GSD_WS}` resumes from the last committed plan.
 
 For recovering plans from a prior *non-chunked* run, use step 6's "Add more plans" or
-proceed to `/gsd:execute-phase` — don't start a fresh chunked run over them.
+proceed to `/gsd:execute-phase {N} ${GSD_WS}` — don't start a fresh chunked run over them.
 
 Set `CHUNKED_PARALLEL` from config, here rather than in `plan-phase.md`, so the two extra
 `gsd_run` calls it costs are paid only on a run that already reached this section (#3777) —
@@ -19,13 +21,16 @@ opposite polarity, since firing concurrent Agent() dispatch is the risky directi
 safe default. `dispatch-capacity` is the same negotiated dispatch-capability query
 `quick-batch-dispatch.cts` already consults (#3673) — a host that declares no `maxConcurrency`
 (reason `missing`/`undocumented`) resolves to the fail-closed floor of `1`, which degrades this
-flag to serial regardless of the config value:
+flag to serial regardless of the config value.
+
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}"; then gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { GSD_AGENTS_DIR="{{GSD_PLUGIN_ROOT}}/agents" "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
-CHUNKED_PARALLEL_CFG=$(gsd_run query config-get planning.chunked_parallel --raw 2>/dev/null || echo "false")
-DISPATCH_CAPACITY=$(gsd_run query dispatch-capacity --raw 2>/dev/null || echo "1")
+command -v gsd_run >/dev/null 2>&1 || { echo "ERROR: gsd_run is not defined here: this block did not run" >&2; exit 1; }
+: "${GSD_WS?}"
+CHUNKED_PARALLEL_CFG=$(gsd_run query config-get planning.chunked_parallel --default false --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || { echo "config-get failed: chunked planning goes on serial." >&2; CHUNKED_PARALLEL_CFG=unknown; }
+DISPATCH_CAPACITY=$(gsd_run query dispatch-capacity --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || { echo "dispatch-capacity failed: chunked planning goes on serial." >&2; DISPATCH_CAPACITY=unknown; }
 CHUNKED_PARALLEL=false
-if [[ "$CHUNKED_PARALLEL_CFG" == "true" ]] && [[ "${DISPATCH_CAPACITY:-1}" -gt 1 ]] 2>/dev/null; then
+if [[ "$CHUNKED_PARALLEL_CFG" == "true" ]] && [[ "$DISPATCH_CAPACITY" =~ ^[0-9]+$ ]] && [[ "$DISPATCH_CAPACITY" -gt 1 ]]; then
   CHUNKED_PARALLEL=true
 fi
 ```
@@ -77,13 +82,13 @@ Agent(
 )
 ```
 
-**ORCHESTRATOR RULE — ALL RUNTIMES (when `PLANNER_STALL_DETECTION_ENABLED` is `true`):** `TS=$(date +%s)`; repeat `PLANNER_STALL_RESULT=$(gsd_stall_watch "$TS" "{receipt}" "$OUTLINE_FILE" "## OUTLINE COMPLETE")` while waiting/active; after routing any result (stalled/Retry too): `rm -f "{receipt}"`.
+**ORCHESTRATOR RULE — ALL RUNTIMES (when `PLANNER_STALL_DETECTION_ENABLED` is `true`):** `TS=$(date +%s)`; repeat `PLANNER_STALL_RESULT=$(gsd_stall_watch "$TS" "{receipt}" "$OUTLINE_FILE" "## OUTLINE COMPLETE" "## PLANNING INCONCLUSIVE")` while waiting/active; after routing any result (stalled/Retry too): `rm -f "{receipt}"`.
 
 - **`false`:** issue the same Agent() call but omit `run_in_background`; await its ordinary runtime-native completion and consume the real returned result. Skip `gsd_stall_watch`, then `rm -f "{receipt}"` (no-op if unbound); treat a recognized `## OUTLINE COMPLETE` return exactly like `marker_received`; empty or unrecognized returns keep the existing Retry/Stop path.
 
 Handle return:
-- **`marker_received`:** Read `PLAN-OUTLINE.md`, extract plan list. Continue to 8.5.2.
-- **`stalled` / any other return or empty:** Display error. Offer: 1) Retry outline, 2) Stop.
+- **`## PLANNING INCONCLUSIVE`** (receipt or ordinary return), **`stalled`**, or any other return: display the error and offer 1) Retry outline, 2) Stop.
+- **`## OUTLINE COMPLETE`:** Read `PLAN-OUTLINE.md`, extract plan list. Continue to 8.5.2.
 
 ### 8.5.2 Per-Plan Tasks (single-plan mode, ~3-5 min each)
 
@@ -99,7 +104,8 @@ path regardless of `CHUNKED_PARALLEL` — there is nothing to batch.
 1. **Build the batch's plan-ID list** from the outline rows sharing this Wave value, in outline
    row order, deduplicated defensively — a malformed outline naming the same Plan ID twice must
    never produce two concurrent Agent() calls targeting the same `{plan_id}-PLAN.md` output path
-   (mirrors `review.md`'s `DISPATCH_SLUGS` dedup, #3034):
+   (mirrors `review.md`'s `DISPATCH_SLUGS` dedup, #3034).
+   Set `WAVE_PLAN_IDS` to that Wave's Plan IDs, space-separated and single-quoted, in this block (the outline is agent output: stop if an ID does not match `^[A-Za-z0-9][A-Za-z0-9._-]*$`):
    ```bash
    # Rewrapped through unquoted command substitution, not consumed as a bare
    # `$WAVE_PLAN_IDS`: bash word-splits an unquoted scalar on IFS by default,
@@ -123,7 +129,8 @@ path regardless of `CHUNKED_PARALLEL` — there is nothing to batch.
    this batch's runnable set) if `${PHASE_DIR}/{plan_id}-PLAN.md` exists with valid frontmatter —
    UNLESS `--reviews` is set, whose purpose is to REPLAN with review feedback (§6), so existing
    plans are overwritten, not skipped (#2762). Unchanged from before this change, applied per entry
-   before dispatch rather than immediately before each individual spawn:
+   before dispatch rather than immediately before each individual spawn.
+   Set `plan_id` to that entry's Plan ID in each block below that reads it:
    ```bash
 IFS= read -rd '' GSD_ARGS <<'GSD_ARGS_END' || true
 $ARGUMENTS
@@ -177,7 +184,7 @@ GSD_ARGS=${GSD_ARGS%$'\n'}
    message, before waiting on any of them.
 
 5. **ORCHESTRATOR RULE — ALL RUNTIMES, per batch (when `PLANNER_STALL_DETECTION_ENABLED` is `true`):** for every entry dispatched in this round,
-   with the `{receipt}` step 4 bound for it, `TS=$(date +%s)`; repeat `PLANNER_STALL_RESULT=$(gsd_stall_watch "$TS" "{receipt}" "$PLAN_FILE" "## PLAN COMPLETE")`
+   with the `{receipt}` step 4 bound for it, `TS=$(date +%s)`; repeat `PLANNER_STALL_RESULT=$(gsd_stall_watch "$TS" "{receipt}" "$PLAN_FILE" "## PLAN COMPLETE" "## PLANNING INCONCLUSIVE")`
    while waiting/active for THAT entry; after routing any result (stalled/Retry too): `rm -f "{receipt}"`. Serial dispatch waits on one entry at a time (unchanged).
    Concurrent dispatch waits on every entry issued in step 4 before proceeding — this is the
    "per-batch" join the config makes possible: nothing in step 6 runs until every plan dispatched
@@ -193,19 +200,29 @@ GSD_ARGS=${GSD_ARGS%$'\n'}
      `## PLAN COMPLETE` return exactly like `marker_received`; empty or unrecognized returns keep
      step 8's existing Retry/Stop path. This is never fire-and-forget.
 
-6. **Verify disk, per entry:** check `${PHASE_DIR}/{plan_id}-PLAN.md` exists for each entry that
+6. **Verify disk, per entry:** handle `## PLANNING INCONCLUSIVE` from a receipt or ordinary return. For `threat_id_uniqueness` issues, scan fresh and apply step 7’s collision-repair cycle. Stop before committing if the scan fails or the collision persists. Route other inconclusive results, including a collision report that rescans clear without a completed entry, to step 8. For each completed entry, check `${PHASE_DIR}/{plan_id}-PLAN.md` exists for each entry that
    reached `marker_received`. Unchanged per-plan check.
 
 7. **Commit, per entry, in outline row order (not completion order):** for each verified entry —
    never one combined commit for the batch — preserving crash resilience: an interrupt mid-batch
    leaves every already-verified entry committed, exactly as a mid-loop interrupt did before this
-   change.
+   change. Before each commit, run `threat-id-check.md` § After planning using `PHASE` and the normalized `GSD_WS` from plan-phase initialization.
+   If the scan reports collisions, return the structured issues to the planner to revise the
+   affected uncommitted entries from this batch with distinct IDs, then scan again. Allow at
+   most two revisions. If collisions remain or the scan fails, report the result and stop
+   before committing the entry. Wherever the snippet shows `$ARGUMENTS`, write the parent command's original argument string there (#4772).
 ```bash
-gsd_run query commit "docs(${PADDED_PHASE}): plan ${plan_id} (chunked)" --files "${PHASE_DIR}/${plan_id}-PLAN.md"
+IFS= read -rd '' GSD_ARGS <<'GSD_ARGS_END' || true
+$ARGUMENTS
+GSD_ARGS_END
+GSD_ARGS=${GSD_ARGS%$'\n'}
+GSD_WS=$(echo -E " $GSD_ARGS " | tr -s '[:space:]' ' ' | sed -nE 's/["'\'']([^"'\'' ]*)["'\'']/\1/g;s/.* --ws[= ]([[:alnum:]][[:alnum:]._-]*)["'\'']? .*/--ws \1/p')
+[ "$GSD_WS" ] || case " $GSD_ARGS " in *[[:space:]\"\']--ws[=[:space:]\"\']*) echo "ERROR: --ws needs a workstream name" >&2; exit 1;; esac
+gsd_run query commit ${GSD_WS:+--ws=${GSD_WS##* }} "docs(${PADDED_PHASE}): plan ${plan_id} (chunked)" --files "${PHASE_DIR}/${plan_id}-PLAN.md"
 ```
 
 8. **Recovery:** any entry that did not reach `marker_received` (missing file in step 6, or
-   `stalled` in step 5) offers 1) Retry, 2) Stop — scoped to that one plan. Sibling entries in the
+   `stalled` in step 5, or an inconclusive result routed here by step 6) offers 1) Retry, 2) Stop — scoped to that one plan. Sibling entries in the
    same batch that already verified and committed keep their commits either way; only the
    failed/stalled plan is retried or the run stopped.
 

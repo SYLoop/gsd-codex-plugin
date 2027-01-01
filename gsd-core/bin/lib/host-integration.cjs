@@ -353,6 +353,7 @@ function negotiateHostCapabilities(host, engine = DEFAULT_ENGINE) {
     let effectiveMaxDepth;
     let effectiveIsolation;
     let effectiveMaxConcurrency;
+    let effectiveSurvivesHeadless;
     if (hostDispatch === null) {
         // Host didn't declare dispatch at all — fail-closed to most-restrictive values
         warnings.push(`host did not declare 'dispatch'`);
@@ -382,6 +383,9 @@ function negotiateHostCapabilities(host, engine = DEFAULT_ENGINE) {
         if (hostDispatch.backgroundDispatch === 'undocumented') {
             warnings.push(`dispatch.backgroundDispatch is undocumented — degraded closed`);
         }
+        if (hostDispatch.backgroundSurvivesHeadless === 'undocumented') {
+            warnings.push(`dispatch.backgroundSurvivesHeadless is undocumented — degraded closed`);
+        }
         if (hostDispatch.isolation === 'undocumented') {
             warnings.push(`dispatch.isolation is undocumented — degraded closed (none)`);
         }
@@ -396,6 +400,12 @@ function negotiateHostCapabilities(host, engine = DEFAULT_ENGINE) {
         effectiveNested = (hostDispatch.nested === true) && engineDispatch.nested;
         effectiveBackground = (hostDispatch.background === true) && engineDispatch.background;
         effectiveBackgroundDispatch = (hostDispatch.backgroundDispatch === true) && engineDispatch.backgroundDispatch;
+        // backgroundSurvivesHeadless (#6119): any declared value other than `true` degrades to
+        // `false`. An undeclared one stays absent, so the field has the same effect on
+        // shouldFlattenDispatch in the negotiated struct as in the declared one.
+        if (hostDispatch.backgroundSurvivesHeadless !== undefined) {
+            effectiveSurvivesHeadless = hostDispatch.backgroundSurvivesHeadless === true;
+        }
         // subagentToolkit: fail closed to read-only unless explicitly 'full'
         // (an 'undocumented' or 'read-only' value → read-only)
         const hostToolkit = hostDispatch.subagentToolkit === 'full' ? 'full' : 'read-only';
@@ -477,6 +487,7 @@ function negotiateHostCapabilities(host, engine = DEFAULT_ENGINE) {
         background: effectiveBackground,
         subagentToolkit: effectiveSubagentToolkit,
         backgroundDispatch: effectiveBackgroundDispatch,
+        ...(effectiveSurvivesHeadless === undefined ? {} : { backgroundSurvivesHeadless: effectiveSurvivesHeadless }),
         isolation: effectiveIsolation,
         maxConcurrency: effectiveMaxConcurrency,
     };
@@ -532,7 +543,12 @@ function shouldFlattenDispatch(dispatch) {
         return true;
     const depth = typeof dispatch.maxDepth === 'number' && Number.isFinite(dispatch.maxDepth) ? dispatch.maxDepth : 0;
     const depthSufficient = depth < 0 || depth > 1;
-    return !depthSufficient;
+    if (!depthSufficient)
+        return true;
+    // #6119: background work that a one-shot run can stop must not be backgrounded, since GSD
+    // reads no signal that says which kind of session this is. Absent: the other axes decide.
+    const survival = dispatch.backgroundSurvivesHeadless;
+    return survival !== undefined && survival !== true;
 }
 // ---------------------------------------------------------------------------
 // resolveDispatchType — ADR-1239 / epic #2505 Phase 4 (Option A)
@@ -696,6 +712,8 @@ function extensionEventSurfaceFor(extensionEvents) {
         return null;
     return EXTENSION_EVENT_SURFACES[extensionEvents] || null;
 }
+// Linux's MAX_ARG_STRLEN (32 pages of 4 KiB) less the string's end byte (#7147).
+const MAX_ARGV_STRING_BYTES = 131071;
 /**
  * Resolve an `orchestratorExec` descriptor + target cwd (+ optional executor
  * prompt) into a concrete argv/cwd shape for a process-spawn primitive.
@@ -732,8 +750,12 @@ function extensionEventSurfaceFor(extensionEvents) {
  * before this parameter existed. This function decides no policy about WHICH
  * model to pass or what 'inherit' means — that is entirely the caller's job;
  * this seam only shapes descriptor + values into argv.
+ *
+ * `promptFile` (#7147) names a file holding `prompt`. A descriptor with
+ * `promptStdinArg` (codex: `-`) then gets that argument, `stdinFile`, and no prompt in argv.
+ * Only Linux (`platform`) refuses an argv prompt above the single-argument limit.
  */
-function resolveOrchestratorExec(orchestratorExec, cwd, prompt, model) {
+function resolveOrchestratorExec(orchestratorExec, cwd, prompt, model, promptFile, platform = process.platform) {
     if (!orchestratorExec || typeof orchestratorExec !== 'object' || Array.isArray(orchestratorExec)) {
         return { ok: false, reason: 'missing_command' };
     }
@@ -756,6 +778,10 @@ function resolveOrchestratorExec(orchestratorExec, cwd, prompt, model) {
     if (oe.modelFlag !== undefined && oe.modelFlag !== null && typeof oe.modelFlag !== 'string') {
         return { ok: false, reason: 'invalid_model_flag' };
     }
+    if (oe.promptStdinArg !== undefined && oe.promptStdinArg !== null && typeof oe.promptStdinArg !== 'string') {
+        return { ok: false, reason: 'invalid_prompt_stdin_arg' };
+    }
+    const stdinArg = promptFile && typeof oe.promptStdinArg === 'string' ? oe.promptStdinArg : '';
     // An executor spawned with no instruction is a hang, not a degraded run —
     // fail closed rather than launching a prompt-less process.
     if (prompt !== undefined && (typeof prompt !== 'string' || prompt.length === 0)) {
@@ -777,8 +803,11 @@ function resolveOrchestratorExec(orchestratorExec, cwd, prompt, model) {
     // portable fix rather than relying on a separator. Applied to the resolver
     // (not just its current caller) because this is a general descriptor->argv
     // seam: a future caller must not have to rediscover the hazard.
-    if (typeof prompt === 'string' && prompt.startsWith('-')) {
+    if (!stdinArg && typeof prompt === 'string' && prompt.startsWith('-')) {
         return { ok: false, reason: 'unsafe_leading_dash_prompt' };
+    }
+    if (!stdinArg && platform === 'linux' && typeof prompt === 'string' && Buffer.byteLength(prompt) > MAX_ARGV_STRING_BYTES) {
+        return { ok: false, reason: 'prompt_exceeds_argv_limit' };
     }
     if (cwd.startsWith('-')) {
         return { ok: false, reason: 'unsafe_leading_dash_cwd' };
@@ -794,6 +823,9 @@ function resolveOrchestratorExec(orchestratorExec, cwd, prompt, model) {
     args = typeof oe.cwdFlag === 'string' && oe.cwdFlag.length > 0
         ? [...args, oe.cwdFlag, cwd]
         : args;
+    if (stdinArg) {
+        return { ok: true, command: oe.command, args: [...args, stdinArg], cwd, stdinFile: promptFile };
+    }
     if (typeof prompt === 'string') {
         if (typeof oe.promptFlag === 'string' && oe.promptFlag.length > 0) {
             args.push(oe.promptFlag, prompt);

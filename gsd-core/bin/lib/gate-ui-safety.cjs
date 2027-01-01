@@ -17,6 +17,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.computeUiSafetyGate = computeUiSafetyGate;
 exports.evaluateUiSafetyGate = evaluateUiSafetyGate;
 const gate_verdict_cjs_1 = require("./gate-verdict.cjs");
+const gate_args_cjs_1 = require("./gate-args.cjs");
 const gate_phase_context_cjs_1 = require("./gate-phase-context.cjs");
 const gate_evaluation_scope_cjs_1 = require("./gate-evaluation-scope.cjs");
 const runtime_slash_cjs_1 = require("./runtime-slash.cjs");
@@ -56,7 +57,7 @@ function computeUiSafetyGate(ctx, phase) {
     // language), so on its own it halted projects with no frontend that the plan gate had cleared. Only
     // probed when it could change the answer. `unreadable` (#5170) is a manifest or tree the probe could
     // not look at: absence of evidence is then not established, and the verdict says so (below).
-    const frontendEvidence = frontend && hasUiFiles ? (0, ui_frontend_evidence_cjs_1.readStaticFrontendEvidence)(projectDir) : (0, gate_evidence_cjs_1.evidenceNone)();
+    const frontendEvidence = frontend && hasUiFiles ? (0, ui_frontend_evidence_cjs_1.readStaticFrontendEvidence)(ctx) : (0, gate_evidence_cjs_1.evidenceNone)();
     const hasFrontendEvidence = frontendEvidence.kind === 'found';
     // (d) phase directory and *-UI-SPEC.md
     // `none` is "no spec"; `unreadable` is "could not look" (#5170) and is carried to the verdict.
@@ -89,7 +90,10 @@ function computeUiSafetyGate(ctx, phase) {
 function evaluateUiSafetyGate(input) {
     (0, project_context_cjs_1.requireProjectContext)(input.ctx, 'evaluateUiSafetyGate');
     const ctx = input.ctx;
-    const phase = input.args[0] || '';
+    const read = (0, gate_args_cjs_1.readGateArgs)('ui-safety-gate', input.args);
+    if ('failure' in read)
+        return read;
+    const phase = read.words[0] ?? '';
     if (!phase) {
         return (0, gate_verdict_cjs_1.gateUsageFailure)(gate_verdict_cjs_1.GATE_FAILURE_CODE.SDK_MISSING_ARG, 'ui-safety-gate requires a phase argument: check ui-safety-gate <phase>');
     }

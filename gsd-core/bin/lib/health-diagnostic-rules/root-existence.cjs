@@ -43,7 +43,7 @@ function checkE002(snapshot) {
             code: 'E002',
             severity: SEVERITY.ERROR,
             message: 'PROJECT.md not found',
-            remedy: adviseRemedy('/gsd-new-project'),
+            remedy: adviseRemedy('{cmd:new-project}'),
         },
     ];
 }
@@ -72,7 +72,7 @@ function checkE003(snapshot) {
             code: 'E003',
             severity: SEVERITY.ERROR,
             message: 'ROADMAP.md not found',
-            remedy: adviseRemedy('/gsd-new-milestone'),
+            remedy: adviseRemedy('{cmd:new-milestone}'),
         },
     ];
 }

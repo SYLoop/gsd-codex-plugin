@@ -544,7 +544,7 @@ function mergeReviewerLanes(firstParty, registry) {
         }
     }
     const capabilities = (registry && registry.capabilities) || {};
-    for (const cap of Object.values(capabilities)) {
+    for (const [capabilityId, cap] of Object.entries(capabilities)) {
         if (cap === null || typeof cap !== 'object' || Array.isArray(cap))
             continue;
         const body = cap.reviewer;
@@ -576,7 +576,7 @@ function mergeReviewerLanes(firstParty, registry) {
         // validator's grammar check rejects surrounding whitespace before this is
         // reachable through a real install, so this is belt-and-braces parity with the
         // roster, not a live-input guard.)
-        const lane = { ...body, slug };
+        const lane = { ...body, slug, capabilityId };
         bySlug.set(slug, lane);
         ordered.push(lane);
     }
@@ -633,6 +633,8 @@ const LEG_MARKER_RE = /<!--\s*reviewer-lane:\s*([a-z0-9_-]+)\s*-->/g;
 exports.LANE_SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/;
 /** The workflow's availability call: `gsd_run review-lane availability ...` at command position. */
 const AVAILABILITY_CALL_RE = /^\s*gsd_run review-lane availability(?:\s|$)/;
+/** The same call followed by `||`, with or without the workstream argument between them. */
+const AVAILABILITY_FALLBACK_RE = /review-lane availability(?: \$\{GSD_WS:\+--ws=\$\{GSD_WS##\* \}\})? \|\|/;
 /** One `<slug>:missing` row in the printf fallback; slug is LANE_SLUG_RE's grammar capped at 32 chars. */
 const AVAILABILITY_FALLBACK_ROW_RE = /(?:'|\\n)([a-z0-9][a-z0-9_-]{0,31}):missing/g;
 /** Bounds of the step a bespoke leg marker could appear inside. */
@@ -784,7 +786,7 @@ function checkReviewerLaneParity(input) {
         add(exports.PARITY_VIOLATION.AVAILABILITY_FALLBACK_MISMATCH, 'no-call');
     }
     else {
-        if (!availabilityLine.includes('review-lane availability ||')) {
+        if (!AVAILABILITY_FALLBACK_RE.test(availabilityLine)) {
             add(exports.PARITY_VIOLATION.AVAILABILITY_FALLBACK_MISMATCH, 'no-fallback');
         }
         const fallback = new Set(Array.from(availabilityLine.matchAll(AVAILABILITY_FALLBACK_ROW_RE), (m) => m[1]));
@@ -827,6 +829,7 @@ exports.DOCS_PARITY_VIOLATION = Object.freeze({
  * arm would fire on correct documentation — the gate failing on a doc that is right is the fastest
  * way to get a gate deleted.
  */
+// eslint-disable-next-line local/named-args-spec-from-registry -- #6090: a documented flag of the review command, not argv
 const NON_LANE_SIGNATURE_FLAGS = new Set(['--all']);
 /**
  * Is `flag` documented in `text` under one of the two structural shapes docs actually use?

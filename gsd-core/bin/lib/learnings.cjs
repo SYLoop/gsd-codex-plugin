@@ -46,7 +46,7 @@ function getStoreDir(opts) {
 }
 function ensureStoreDir(dir) {
     if (!node_fs_1.default.existsSync(dir)) {
-        node_fs_1.default.mkdirSync(dir, { recursive: true });
+        (0, shell_command_projection_cjs_1.platformEnsureDir)(dir);
     }
 }
 function contentHash(learning, sourceProject) {

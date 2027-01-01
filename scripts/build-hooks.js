@@ -60,10 +60,18 @@ const HOOKS_TO_COPY = [
   // Windsurf/Cascade lifecycle hooks (ADR-1239/#2100 Stage 2): 2 blocking events
   'gsd-windsurf-pre-write.js',
   'gsd-windsurf-pre-command.js',
+  // Antigravity protocol adapter (#6648): hooks.json commands run it, and it runs the shared guard
+  // scripts above with the Claude-shaped payload and translates their verdict.
+  'gsd-antigravity-adapter.js',
   // Claude Code FileChanged hook (#770) — hot-reloads gsd config when
   // .planning/config.json changes mid-session. Must ship to dist so the
   // installer can copy it to the target hooks/ dir and register FileChanged.
   'gsd-config-reload.js',
+  // Autopause Stop hook (#7027, ADR-7025): default off; inert unless autopause.enabled. Registered through
+  // hooks/hooks.json and the settings.json hook rows like every other managed hook.
+  'gsd-pause-hook.js',
+  // Autopause SessionStart(clear) resume hook (#7028, ADR-7025): default off, the Stop hook's counterpart.
+  'gsd-resume-hook.js',
   // Agent-dispatch isolation guard (#3045): blocks an executor Agent()
   // dispatch missing its harness isolation parameter when the project
   // resolves to harness-worktree. Requires the sibling

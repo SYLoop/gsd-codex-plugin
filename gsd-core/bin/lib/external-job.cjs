@@ -19,6 +19,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_path_1 = __importDefault(require("node:path"));
 const node_fs_1 = __importDefault(require("node:fs"));
+const shell_command_projection_cjs_1 = require("./shell-command-projection.cjs");
 // ─── Closed status enum (stability contract — Hyrum's Law) ────────────────────
 const MANIFEST_VERSION = '1.0';
 const MANIFEST_STATUS = [
@@ -231,7 +232,11 @@ function writeManifest(manifest, planningDir, opts = {}) {
     const target = manifestPath(planningDir, manifest.job_id);
     let names;
     try {
-        fs.mkdirSync(dir, { recursive: true });
+        // Without an injected fs, both writes go through the guarded seam (#7875).
+        if (opts.fs)
+            fs.mkdirSync(dir, { recursive: true });
+        else
+            (0, shell_command_projection_cjs_1.platformEnsureDir)(dir);
         names = fs.readdirSync(dir);
     }
     catch (e) {
@@ -279,7 +284,11 @@ function writeManifest(manifest, planningDir, opts = {}) {
         }
     }
     try {
-        fs.writeFileSync(target, JSON.stringify(manifest, null, 2) + '\n');
+        const text = JSON.stringify(manifest, null, 2) + '\n';
+        if (opts.fs)
+            fs.writeFileSync(target, text);
+        else
+            (0, shell_command_projection_cjs_1.platformWriteInPlaceSync)(target, text);
     }
     catch (e) {
         return { ok: false, kind: 'io_error', message: e.message };

@@ -19,11 +19,12 @@ function isStructurallyEmpty(value) {
         return false;
     return true;
 }
-function isManagedCodexHookCommand(command, configDir) {
-    return (0, shell_command_projection_cjs_1.isManagedHookCommand)(command, {
+function isManagedCodexHookCommand(hook, configDir) {
+    return (0, shell_command_projection_cjs_1.isManagedHookCommand)(hook['command'], {
         surface: 'codex-hooks-json',
         includeLegacyAliases: true,
         configDir,
+        args: Array.isArray(hook['args']) ? hook['args'] : undefined,
     });
 }
 function pruneLegacyCodexHooksJsonValue(value, configDir) {
@@ -43,8 +44,7 @@ function pruneLegacyCodexHooksJsonValue(value, configDir) {
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         const valueObj = value;
-        const command = valueObj['command'];
-        if (isManagedCodexHookCommand(command, configDir)) {
+        if (isManagedCodexHookCommand(valueObj, configDir)) {
             return { value: null, changed: true };
         }
         let changed = false;

@@ -473,7 +473,7 @@ function writeRecord(planningDir, update, displayDir = '.planning') {
             st = null;
         }
         if (st === null)
-            node_fs_1.default.mkdirSync(dir, { recursive: true });
+            (0, shell_command_projection_cjs_1.platformEnsureDir)(dir);
         else if (st.isSymbolicLink() || !st.isDirectory())
             return { written: false, reason: 'sessions is not a plain directory' };
         const file = node_path_1.default.join(dir, `${sessionId}${HANDOFF_SUFFIX}`);

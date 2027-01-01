@@ -12,15 +12,28 @@ Runs once per phase at `ship:post`, after verification passes, to consolidate th
 </role>
 
 <inputs>
-- `{planning_root}/config.json` (`{planning_root}`: the active scope's root, from `planning.inspect`): `mempalace.enabled`, `mempalace.memory_mode`, `mempalace.wing`, `mempalace.diary_journal`, `mempalace.cross_project_tunnels`, `mempalace.mirror_kg`, `project_code`.
+- The `mempalace.*` settings and `project_code`, printed by the block below (never open the config file: it holds API keys).
 - Completed phase artifacts: `UAT.md`, `SUMMARY.md`, any `extract-learnings` output.
 </inputs>
 
+Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
+
+```bash
+: "${GSD_WS?}"
+for key in enabled memory_mode wing diary_journal cross_project_tunnels mirror_kg; do
+  value=$(gsd_run query config-get "mempalace.$key" --raw ${GSD_WS:+--ws=${GSD_WS##* }}) || { echo "config-get mempalace.$key failed" >&2; value=config-get-failed; }
+  echo "$key: $value"
+done
+value=$(gsd_run query config-get project_code --raw --default "" ${GSD_WS:+--ws=${GSD_WS##* }}) || { echo "config-get project_code failed" >&2; value=config-get-failed; }
+echo "project_code: $value"
+```
+
 ## Gate
+A line reading `config-get-failed` means the setting could not be read (unset prints nothing): do nothing, report `MemPalace settings unreadable — curation skipped`.
 `mempalace.enabled !== true` → do nothing, report `MemPalace disabled — curation skipped`. Check first.
 
 ## Wing / mode / transport
-- **Wing:** `mempalace.wing` if non-empty, else `project_code`, else repo dir name. Every call is scoped to this one wing.
+- **Wing:** `mempalace.wing` if non-empty, else `project_code`, else the name of the project folder (linked worktree: the folder in the main checkout). Every call is scoped to this one wing.
 - **Mode** (`mempalace.memory_mode`): `augment` → KG writes are additive mirror of `.planning/graphs/`. `kg_backend`/`replace` → palace KG is authoritative — still mirror every fact here as primary target; GSD's normal graphify keeps `.planning/graphs/` current so an unreachable palace never loses history.
 - **Transport:** prefer `mempalace_*` MCP tools interactively; fall back to `mempalace` CLI headless/cron. Neither reachable → report unavailability and stop, do not error.
 
@@ -32,7 +45,18 @@ Runs once per phase at `ship:post`, after verification passes, to consolidate th
 
 3. **Cross-project tunnels** (when `mempalace.cross_project_tunnels === true`). `mempalace_find_tunnels` to surface related wings, then `mempalace_create_tunnel(label=…)` only for justifiable connections. **Idempotency:** check `find_tunnels` result first, skip if `(source-wing, target-wing, label)` exists. Never mass-create.
 
-4. **Wing-scoped prune** (optional). `mempalace sync --wing <wing> --apply` to prune drawers whose source artifacts were archived/deleted. **Never** run a global sync/prune — always pass `--wing`.
+4. **Wing-scoped prune** (optional). Prune drawers whose source artifacts were archived/deleted. **Never** run a global sync/prune — always pass `--wing`.
+
+```bash
+: "${GSD_WS?}"
+WING=$(gsd_run query config-get mempalace.wing --raw --default "" ${GSD_WS:+--ws=${GSD_WS##* }}) || exit 1
+case "$WING" in ''|null) WING=$(gsd_run query config-get project_code --raw --default "" ${GSD_WS:+--ws=${GSD_WS##* }}) || exit 1 ;; esac
+case "$WING" in ''|null) WING=$(gsd_run query init.resume --pick project_folder_name ${GSD_WS:+--ws=${GSD_WS##* }}) || exit 1 ;; esac
+case "$WING" in ''|null) echo "ERROR: the project folder is not known, so there is no MemPalace wing." >&2; exit 1 ;; esac
+mempalace sync --wing "$WING" --apply
+```
+
+If a `gsd_run` command fails or no project folder is known, the block stops. Prune nothing then, and report the failure.
 
 ## Hard rules
 - Best-effort only: catch/report every MemPalace failure; never propagate an error that fails `ship:post`.
